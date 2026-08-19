@@ -4,7 +4,7 @@
 
 - Supabase is connected. All 8 tables exist: `profiles, goals, subjects, topics, tasks, quiz_attempts, plans, plan_events`.
 - **Every table has RLS enabled, zero policies, and zero grants** — today the app literally cannot read or write anything. Fixing access is step 1.
-- No Supabase client exists in the app yet (`src/integrations/supabase/` is absent, `@supabase/supabase-js` not installed).
+- Supabase integration files were just generated (`src/integrations/supabase/client.ts`, `client.server.ts`, `auth-middleware.ts`, `types.ts`) but `@supabase/supabase-js` is not installed yet, so the build currently fails on those three imports. Installing the package is the very first task on approval (H0).
 - Stack is TanStack Start (React 19 + Vite), not a plain SPA.
 
 ## Server functions vs Edge Functions — key safety confirmed
