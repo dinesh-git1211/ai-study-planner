@@ -20,6 +20,7 @@ export type Database = {
           daily_minutes: number
           goal_type: string
           id: string
+          status: string
           target_date: string
           title: string
           user_id: string | null
@@ -29,6 +30,7 @@ export type Database = {
           daily_minutes?: number
           goal_type?: string
           id?: string
+          status?: string
           target_date: string
           title: string
           user_id?: string | null
@@ -38,6 +40,7 @@ export type Database = {
           daily_minutes?: number
           goal_type?: string
           id?: string
+          status?: string
           target_date?: string
           title?: string
           user_id?: string | null
@@ -241,6 +244,7 @@ export type Database = {
           created_at: string
           duration_minutes: number
           id: string
+          plan_id: string | null
           priority: number
           reason: string | null
           status: string
@@ -253,6 +257,7 @@ export type Database = {
           created_at?: string
           duration_minutes?: number
           id?: string
+          plan_id?: string | null
           priority?: number
           reason?: string | null
           status?: string
@@ -265,6 +270,7 @@ export type Database = {
           created_at?: string
           duration_minutes?: number
           id?: string
+          plan_id?: string | null
           priority?: number
           reason?: string | null
           status?: string
@@ -274,6 +280,13 @@ export type Database = {
           user_id?: string | null
         }
         Relationships: [
+          {
+            foreignKeyName: "tasks_plan_id_fkey"
+            columns: ["plan_id"]
+            isOneToOne: false
+            referencedRelation: "plans"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "tasks_topic_id_fkey"
             columns: ["topic_id"]
@@ -333,7 +346,7 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      demo_user_id: { Args: never; Returns: string }
     }
     Enums: {
       [_ in never]: never
