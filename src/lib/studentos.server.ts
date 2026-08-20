@@ -1,0 +1,793 @@
+/**
+ * Server-only domain logic for AI StudentOS.
+ * Imported exclusively by src/lib/studentos.functions.ts handlers.
+ */
+import { createClient } from "@supabase/supabase-js";
+
+import type { Database } from "@/integrations/supabase/types";
+import { aiJson } from "./ai.server";
+import {
+  addDays,
+  buildPlan,
+  computeReadiness,
+  daysBetween,
+  fallbackReason,
+  todayISO,
+  type PlannedTask,
+  type PlannerTopic,
+} from "./planner";
+
+export const DEMO_USER_ID = "11111111-1111-4111-8111-111111111111";
+
+export function db() {
+  const url = process.env["SUPABASE_URL"] ?? process.env["VITE_SUPABASE_URL"];
+  const key =
+    process.env["SUPABASE_PUBLISHABLE_KEY"] ??
+    process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ??
+    process.env["SUPABASE_ANON_KEY"];
+  if (!url || !key) throw new Error("Supabase environment variables are missing");
+  return createClient<Database>(url, key, {
+    auth: { storage: undefined, persistSession: false, autoRefreshToken: false },
+    global: {
+      fetch: (input, init) => {
+        const headers = new Headers(init?.headers);
+        if (key.startsWith("sb_") && headers.get("Authorization") === `Bearer ${key}`) {
+          headers.delete("Authorization");
+        }
+        headers.set("apikey", key);
+        return fetch(input, { ...init, headers });
+      },
+    },
+  });
+}
+
+type ParsedSubject = { name: string; weight: number; topics: ParsedTopic[] };
+type ParsedTopic = { title: string; unit: string | null; difficulty: number };
+
+const COLORS = ["#5EE6C1", "#7CA9FF", "#FFB562", "#FF7A93", "#C08CFF", "#61D9F5"];
+
+/* ------------------------------------------------------------------ *
+ * AI #1 — syllabus parser (deterministic fallback: line splitting)
+ * ------------------------------------------------------------------ */
+
+function fallbackParseSyllabus(subjects: Array<{ name: string; raw: string }>): ParsedSubject[] {
+  return subjects.map((s, i) => ({
+    name: s.name,
+    weight: 1,
+    topics: s.raw
+      .split(/\r?\n|[;•]|(?:,\s)/)
+      .map((line) => line.replace(/^\s*(?:[-*\d.)]+)\s*/, "").trim())
+      .filter((line) => line.length > 1)
+      .slice(0, 14)
+      .map((title) => ({
+        title: title.slice(0, 120),
+        unit: `Unit ${i + 1}`,
+        difficulty: title.length > 45 ? 3 : 2,
+      })),
+  }));
+}
+
+export async function parseSyllabus(
+  subjects: Array<{ name: string; raw: string }>,
+): Promise<{ subjects: ParsedSubject[]; degraded: boolean }> {
+  const fallback = fallbackParseSyllabus(subjects);
+  const { value, degraded } = await aiJson<ParsedSubject[]>({
+    system:
+      "You are the syllabus parser inside an academic planning system. Convert raw syllabus text into clean, atomic, studyable topics. " +
+      "Each topic must be a specific concept a student can study in one sitting, not a whole chapter. " +
+      'Return JSON: {"subjects":[{"name":string,"weight":number 0.5-2,"topics":[{"title":string,"unit":string,"difficulty":1|2|3}]}]}. ' +
+      "Keep subject names exactly as provided. Max 14 topics per subject.",
+    user: JSON.stringify({ subjects }),
+    fallback,
+    validate: (raw) => {
+      const parsed = (raw as { subjects?: unknown }).subjects;
+      if (!Array.isArray(parsed) || parsed.length === 0) throw new Error("no subjects");
+      return parsed.map((s, i) => {
+        const sub = s as Partial<ParsedSubject>;
+        const topics = Array.isArray(sub.topics) ? sub.topics : [];
+        if (topics.length === 0) throw new Error("empty topics");
+        return {
+          name: String(sub.name ?? subjects[i]?.name ?? `Subject ${i + 1}`),
+          weight: Math.min(2, Math.max(0.5, Number(sub.weight) || 1)),
+          topics: topics.slice(0, 14).map((t) => {
+            const topic = t as Partial<ParsedTopic>;
+            return {
+              title: String(topic.title ?? "Topic").slice(0, 120),
+              unit: topic.unit ? String(topic.unit).slice(0, 60) : null,
+              difficulty: Math.min(3, Math.max(1, Math.round(Number(topic.difficulty) || 2))),
+            };
+          }),
+        };
+      });
+    },
+  });
+  return { subjects: value, degraded };
+}
+
+/* ------------------------------------------------------------------ *
+ * Goal creation
+ * ------------------------------------------------------------------ */
+
+export async function createGoal(input: {
+  title: string;
+  targetDate: string;
+  dailyMinutes: number;
+  subjects: Array<{ name: string; raw: string }>;
+}) {
+  const supabase = db();
+
+  await supabase
+    .from("goals")
+    .update({ status: "archived" })
+    .eq("user_id", DEMO_USER_ID)
+    .eq("status", "active");
+
+  const { data: goal, error } = await supabase
+    .from("goals")
+    .insert({
+      user_id: DEMO_USER_ID,
+      title: input.title,
+      target_date: input.targetDate,
+      daily_minutes: input.dailyMinutes,
+      goal_type: "exam",
+      status: "active",
+    })
+    .select()
+    .single();
+  if (error || !goal) throw new Error(error?.message ?? "Could not create goal");
+
+  const { subjects, degraded } = await parseSyllabus(input.subjects);
+
+  for (const [i, subject] of subjects.entries()) {
+    const { data: subjectRow, error: subjectError } = await supabase
+      .from("subjects")
+      .insert({
+        goal_id: goal.id,
+        name: subject.name,
+        weight: subject.weight,
+        color: COLORS[i % COLORS.length]!,
+      })
+      .select()
+      .single();
+    if (subjectError || !subjectRow) throw new Error(subjectError?.message ?? "subject insert");
+
+    const topicRows = subject.topics.map((t) => ({
+      subject_id: subjectRow.id,
+      title: t.title,
+      unit: t.unit,
+      difficulty: t.difficulty,
+      mastery: 0,
+    }));
+    if (topicRows.length > 0) {
+      const { error: topicError } = await supabase.from("topics").insert(topicRows);
+      if (topicError) throw new Error(topicError.message);
+    }
+  }
+
+  await logEvent("goal_created", {
+    goal_id: goal.id,
+    title: goal.title,
+    subjects: subjects.length,
+    topics: subjects.reduce((s, x) => s + x.topics.length, 0),
+    ai_degraded: degraded,
+  });
+
+  return { goalId: goal.id, degraded, subjects: subjects.length };
+}
+
+export async function logEvent(type: string, payload: Record<string, unknown>) {
+  await db().from("plan_events").insert({ user_id: DEMO_USER_ID, type, payload });
+}
+
+/* ------------------------------------------------------------------ *
+ * Plan generation (deterministic scheduler + AI reasons)
+ * ------------------------------------------------------------------ */
+
+async function loadGoalContext(goalId?: string) {
+  const supabase = db();
+  const goalQuery = supabase
+    .from("goals")
+    .select("*")
+    .eq("user_id", DEMO_USER_ID)
+    .order("created_at", { ascending: false })
+    .limit(1);
+  const { data: goals } = goalId
+    ? await supabase.from("goals").select("*").eq("id", goalId).limit(1)
+    : await goalQuery.eq("status", "active");
+  const goal = goals?.[0];
+  if (!goal) return null;
+
+  const { data: subjects } = await supabase.from("subjects").select("*").eq("goal_id", goal.id);
+  const subjectIds = (subjects ?? []).map((s) => s.id);
+  const { data: topics } = subjectIds.length
+    ? await supabase.from("topics").select("*").in("subject_id", subjectIds)
+    : { data: [] as Database["public"]["Tables"]["topics"]["Row"][] };
+  const { data: tasks } = await supabase
+    .from("tasks")
+    .select("*")
+    .eq("user_id", DEMO_USER_ID)
+    .order("task_date", { ascending: true });
+
+  return {
+    goal,
+    subjects: subjects ?? [],
+    topics: topics ?? [],
+    tasks: tasks ?? [],
+  };
+}
+
+export type PlanGenerationResult = {
+  planId: string;
+  version: number;
+  readiness: number;
+  taskCount: number;
+  degraded: boolean;
+};
+
+async function aiTaskReasons(
+  tasks: PlannedTask[],
+  daysRemaining: number,
+): Promise<{ reasons: string[]; degraded: boolean }> {
+  const fallback = tasks.map((t) => fallbackReason(t, daysRemaining));
+  if (tasks.length === 0) return { reasons: fallback, degraded: false };
+
+  const payload = tasks.slice(0, 40).map((t, i) => ({
+    i,
+    topic: t.title,
+    subject: t.subjectName,
+    date: t.taskDate,
+    minutes: t.durationMinutes,
+    factors: t.factors,
+  }));
+
+  const { value, degraded } = await aiJson<string[]>({
+    system:
+      "You explain a study schedule that was already computed by a deterministic priority engine. " +
+      "You must NOT reorder or judge the schedule — only explain, in one short sentence (max 14 words), why each task sits where it does, " +
+      'citing its factors (weakness, exam weight, backlog, difficulty, deadline). Return JSON: {"reasons":[{"i":number,"why":string}]}',
+    user: JSON.stringify({ daysRemaining, tasks: payload }),
+    fallback,
+    timeoutMs: 20_000,
+    validate: (raw) => {
+      const list = (raw as { reasons?: unknown }).reasons;
+      if (!Array.isArray(list)) throw new Error("bad reasons");
+      const out = [...fallback];
+      for (const item of list) {
+        const r = item as { i?: number; why?: string };
+        if (typeof r.i === "number" && typeof r.why === "string" && out[r.i] !== undefined) {
+          out[r.i] = r.why.slice(0, 160);
+        }
+      }
+      return out;
+    },
+  });
+
+  return { reasons: value, degraded };
+}
+
+export async function generatePlan(opts: {
+  goalId?: string;
+  rescue?: boolean;
+}): Promise<PlanGenerationResult & { summary: string; changes: string[] }> {
+  const supabase = db();
+  const ctx = await loadGoalContext(opts.goalId);
+  if (!ctx) throw new Error("No active goal found");
+  const { goal, subjects, topics, tasks } = ctx;
+
+  const today = todayISO();
+  const subjectById = new Map(subjects.map((s) => [s.id, s]));
+
+  const doneTopicIds = new Set(
+    tasks.filter((t) => t.status === "done" && t.topic_id).map((t) => t.topic_id as string),
+  );
+  const backlogByTopic = new Map<string, number>();
+  for (const task of tasks) {
+    const overdue = task.status === "missed" || (task.status === "pending" && task.task_date < today);
+    if (!overdue || !task.topic_id) continue;
+    const age = Math.max(1, daysBetween(task.task_date, today));
+    backlogByTopic.set(task.topic_id, Math.max(backlogByTopic.get(task.topic_id) ?? 0, age));
+  }
+
+  const plannerTopics: PlannerTopic[] = topics.map((t) => {
+    const subject = subjectById.get(t.subject_id ?? "");
+    return {
+      id: t.id,
+      title: t.title,
+      unit: t.unit,
+      difficulty: t.difficulty,
+      mastery: Number(t.mastery ?? 0),
+      subjectId: t.subject_id ?? "none",
+      subjectName: subject?.name ?? "General",
+      subjectWeight: Number(subject?.weight ?? 1),
+      subjectColor: subject?.color ?? null,
+      backlogDays: backlogByTopic.get(t.id) ?? 0,
+      completed: doneTopicIds.has(t.id) && Number(t.mastery ?? 0) >= 0.5,
+    };
+  });
+
+  const startDate = today > goal.target_date ? goal.target_date : today;
+  const result = buildPlan({
+    topics: plannerTopics,
+    startDate,
+    targetDate: goal.target_date,
+    dailyMinutes: goal.daily_minutes,
+  });
+
+  // Previous plan stats (for the rescue diff)
+  const { data: previousPlans } = await supabase
+    .from("plans")
+    .select("*")
+    .eq("user_id", DEMO_USER_ID)
+    .eq("goal_id", goal.id)
+    .order("version", { ascending: false });
+  const previousPlan = previousPlans?.[0];
+  const version = (previousPlan?.version ?? 0) + 1;
+
+  const missedCount = tasks.filter(
+    (t) => t.status === "missed" || (t.status === "pending" && t.task_date < today),
+  ).length;
+  const doneCount = tasks.filter((t) => t.status === "done").length;
+
+  const { reasons, degraded: reasonsDegraded } = await aiTaskReasons(
+    result.tasks,
+    result.daysRemaining,
+  );
+
+  // Narrative
+  let summary =
+    version === 1
+      ? `${result.tasks.length} sessions across ${result.daysRemaining} days, weakest and heaviest-weight topics first.`
+      : `Rescue plan v${version}: ${missedCount} missed sessions absorbed, ${result.tasks.length} sessions re-sequenced across ${result.daysRemaining} remaining days.`;
+  let changes: string[] = [];
+  let narrationDegraded = false;
+
+  if (opts.rescue) {
+    const deterministicChanges = [
+      `${missedCount} overdue session${missedCount === 1 ? "" : "s"} pulled forward with higher backlog priority.`,
+      `${result.tasks.length} sessions repacked into ${result.daysRemaining} day${result.daysRemaining === 1 ? "" : "s"} at ${goal.daily_minutes} min/day.`,
+      result.unscheduled.length > 0
+        ? `${result.unscheduled.length} low-value topic${result.unscheduled.length === 1 ? "" : "s"} dropped — not enough time left.`
+        : "All remaining topics still fit before the exam.",
+      `Readiness projection updated to ${result.readiness}%.`,
+    ];
+
+    const narration = await aiJson<{ summary: string; changes: string[] }>({
+      system:
+        "You are the Rescue Mode narrator of an academic planning system. A deterministic engine already produced the revised schedule. " +
+        "Explain to a stressed student, calmly and concretely, what changed and why. No motivational fluff, no emojis. " +
+        'Return JSON: {"summary": string (max 240 chars), "changes": [string, ...3-5 items, each max 120 chars]}',
+      user: JSON.stringify({
+        missedSessions: missedCount,
+        completedSessions: doneCount,
+        daysRemaining: result.daysRemaining,
+        dailyMinutes: goal.daily_minutes,
+        newSessionCount: result.tasks.length,
+        droppedTopics: result.unscheduled.slice(0, 8),
+        readinessBefore: previousPlan?.confidence ?? null,
+        readinessAfter: result.readiness,
+        topPriorities: result.tasks.slice(0, 6).map((t) => t.title),
+      }),
+      fallback: { summary, changes: deterministicChanges },
+      timeoutMs: 20_000,
+      validate: (raw) => {
+        const v = raw as { summary?: unknown; changes?: unknown };
+        if (typeof v.summary !== "string" || !Array.isArray(v.changes) || v.changes.length === 0) {
+          throw new Error("bad narration");
+        }
+        return {
+          summary: v.summary.slice(0, 300),
+          changes: v.changes.slice(0, 5).map((c) => String(c).slice(0, 160)),
+        };
+      },
+    });
+    summary = narration.value.summary;
+    changes = narration.value.changes;
+    narrationDegraded = narration.degraded;
+  }
+
+  // Replace future/pending tasks only — completed history is preserved.
+  await supabase
+    .from("tasks")
+    .delete()
+    .eq("user_id", DEMO_USER_ID)
+    .eq("status", "pending")
+    .gte("task_date", today);
+  if (opts.rescue) {
+    await supabase
+      .from("tasks")
+      .update({ status: "missed" })
+      .eq("user_id", DEMO_USER_ID)
+      .eq("status", "pending")
+      .lt("task_date", today);
+  }
+
+  const { data: planRow, error: planError } = await supabase
+    .from("plans")
+    .insert({
+      user_id: DEMO_USER_ID,
+      goal_id: goal.id,
+      version,
+      summary,
+      confidence: result.readiness / 100,
+      plan_data: {
+        kind: opts.rescue ? "rescue" : "initial",
+        changes,
+        readiness: result.readiness,
+        coverage: result.coverage,
+        totalMinutes: result.totalMinutes,
+        capacityMinutes: result.capacityMinutes,
+        daysRemaining: result.daysRemaining,
+        missedAtGeneration: missedCount,
+        completedAtGeneration: doneCount,
+        droppedTopics: result.unscheduled,
+        sessionCount: result.tasks.length,
+      },
+    })
+    .select()
+    .single();
+  if (planError || !planRow) throw new Error(planError?.message ?? "plan insert failed");
+
+  const taskRows = result.tasks.map((t, i) => ({
+    user_id: DEMO_USER_ID,
+    topic_id: t.topicId,
+    plan_id: planRow.id,
+    title: t.title,
+    task_date: t.taskDate,
+    duration_minutes: t.durationMinutes,
+    priority: t.priority,
+    reason: reasons[i] ?? fallbackReason(t, result.daysRemaining),
+    status: "pending",
+  }));
+  if (taskRows.length > 0) {
+    const { error: taskError } = await supabase.from("tasks").insert(taskRows);
+    if (taskError) throw new Error(taskError.message);
+  }
+
+  await logEvent(opts.rescue ? "rescue" : "plan_generated", {
+    plan_id: planRow.id,
+    version,
+    readiness: result.readiness,
+    sessions: taskRows.length,
+    missed: missedCount,
+    summary,
+    changes,
+  });
+
+  return {
+    planId: planRow.id,
+    version,
+    readiness: result.readiness,
+    taskCount: taskRows.length,
+    degraded: reasonsDegraded || narrationDegraded,
+    summary,
+    changes,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * Dashboard
+ * ------------------------------------------------------------------ */
+
+export async function getDashboard() {
+  const ctx = await loadGoalContext();
+  if (!ctx) return null;
+  const supabase = db();
+  const { goal, subjects, topics, tasks } = ctx;
+  const today = todayISO();
+
+  const { data: plans } = await supabase
+    .from("plans")
+    .select("*")
+    .eq("user_id", DEMO_USER_ID)
+    .eq("goal_id", goal.id)
+    .order("version", { ascending: false });
+  const { data: events } = await supabase
+    .from("plan_events")
+    .select("*")
+    .eq("user_id", DEMO_USER_ID)
+    .order("created_at", { ascending: false })
+    .limit(25);
+
+  const subjectById = new Map(subjects.map((s) => [s.id, s]));
+  const topicById = new Map(topics.map((t) => [t.id, t]));
+
+  const decorate = (t: (typeof tasks)[number]) => {
+    const topic = t.topic_id ? topicById.get(t.topic_id) : undefined;
+    const subject = topic?.subject_id ? subjectById.get(topic.subject_id) : undefined;
+    return {
+      id: t.id,
+      title: t.title,
+      taskDate: t.task_date,
+      durationMinutes: t.duration_minutes,
+      priority: Number(t.priority),
+      reason: t.reason,
+      status: t.status,
+      topicId: t.topic_id,
+      subjectName: subject?.name ?? "General",
+      subjectColor: subject?.color ?? null,
+      mastery: Number(topic?.mastery ?? 0),
+    };
+  };
+
+  const all = tasks.map(decorate);
+  const todayTasks = all
+    .filter((t) => t.taskDate === today)
+    .sort((a, b) => b.priority - a.priority);
+  const overdue = all
+    .filter((t) => t.taskDate < today && t.status !== "done")
+    .sort((a, b) => a.taskDate.localeCompare(b.taskDate));
+  const upcoming = all
+    .filter((t) => t.taskDate > today && t.status === "pending")
+    .slice(0, 40);
+
+  const totalWeight = subjects.reduce((s, x) => s + Number(x.weight), 0) || 1;
+  const readiness = computeReadiness(
+    topics.map((t) => ({
+      mastery: Number(t.mastery ?? 0),
+      subjectWeight: Number(subjectById.get(t.subject_id ?? "")?.weight ?? 1),
+    })),
+    plans?.[0]?.plan_data && typeof plans[0].plan_data === "object"
+      ? Number((plans[0].plan_data as { coverage?: number }).coverage ?? 1)
+      : 1,
+  );
+
+  const doneCount = all.filter((t) => t.status === "done").length;
+  const missedCount = all.filter((t) => t.status === "missed").length + overdue.length;
+
+  return {
+    goal: {
+      id: goal.id,
+      title: goal.title,
+      targetDate: goal.target_date,
+      dailyMinutes: goal.daily_minutes,
+      daysRemaining: Math.max(0, daysBetween(today, goal.target_date)),
+    },
+    readiness,
+    stats: {
+      total: all.length,
+      done: doneCount,
+      missed: missedCount,
+      pending: all.filter((t) => t.status === "pending").length,
+      progress: all.length ? Math.round((doneCount / all.length) * 100) : 0,
+      minutesToday: todayTasks
+        .filter((t) => t.status === "pending")
+        .reduce((s, t) => s + t.durationMinutes, 0),
+    },
+    todayTasks,
+    overdue,
+    upcoming,
+    subjects: subjects.map((s) => {
+      const subjectTopics = topics.filter((t) => t.subject_id === s.id);
+      const mastery =
+        subjectTopics.length === 0
+          ? 0
+          : subjectTopics.reduce((sum, t) => sum + Number(t.mastery ?? 0), 0) / subjectTopics.length;
+      return {
+        id: s.id,
+        name: s.name,
+        color: s.color,
+        weight: Number(s.weight),
+        weightShare: Math.round((Number(s.weight) / totalWeight) * 100),
+        mastery: Math.round(mastery * 100),
+        topics: subjectTopics
+          .map((t) => ({
+            id: t.id,
+            title: t.title,
+            unit: t.unit,
+            difficulty: t.difficulty,
+            mastery: Math.round(Number(t.mastery ?? 0) * 100),
+          }))
+          .sort((a, b) => a.mastery - b.mastery),
+      };
+    }),
+    plans: (plans ?? []).map((p) => ({
+      id: p.id,
+      version: p.version,
+      summary: p.summary,
+      confidence: p.confidence == null ? null : Math.round(Number(p.confidence) * 100),
+      generatedAt: p.generated_at,
+      data: p.plan_data as Record<string, unknown> | null,
+    })),
+    events: (events ?? []).map((e) => ({
+      id: e.id,
+      type: e.type,
+      createdAt: e.created_at,
+      payload: e.payload as Record<string, unknown> | null,
+    })),
+    needsRescue: overdue.length >= 2 || missedCount >= 2,
+  };
+}
+
+export type DashboardData = NonNullable<Awaited<ReturnType<typeof getDashboard>>>;
+
+/* ------------------------------------------------------------------ *
+ * Task state + demo helpers
+ * ------------------------------------------------------------------ */
+
+export async function updateTaskStatus(taskId: string, status: "done" | "missed" | "pending") {
+  const supabase = db();
+  const { data: task, error } = await supabase
+    .from("tasks")
+    .update({ status })
+    .eq("id", taskId)
+    .eq("user_id", DEMO_USER_ID)
+    .select()
+    .single();
+  if (error || !task) throw new Error(error?.message ?? "Task update failed");
+
+  // Completing a study session nudges mastery upward (quizzes move it far more).
+  if (status === "done" && task.topic_id) {
+    const { data: topic } = await supabase
+      .from("topics")
+      .select("mastery")
+      .eq("id", task.topic_id)
+      .single();
+    const current = Number(topic?.mastery ?? 0);
+    await supabase
+      .from("topics")
+      .update({ mastery: Math.min(1, Number((current + 0.12).toFixed(3))) })
+      .eq("id", task.topic_id);
+  }
+
+  await logEvent(status === "done" ? "task_completed" : `task_${status}`, {
+    task_id: task.id,
+    title: task.title,
+  });
+  return { id: task.id, status: task.status };
+}
+
+/** Demo helper: pushes the student "behind schedule" so Rescue Mode has something to fix. */
+export async function simulateFallBehind() {
+  const supabase = db();
+  const today = todayISO();
+  const { data: pending } = await supabase
+    .from("tasks")
+    .select("*")
+    .eq("user_id", DEMO_USER_ID)
+    .eq("status", "pending")
+    .lte("task_date", addDays(today, 1))
+    .order("task_date", { ascending: true })
+    .limit(4);
+
+  const ids = (pending ?? []).map((t) => t.id);
+  if (ids.length === 0) return { missed: 0 };
+
+  await supabase
+    .from("tasks")
+    .update({ status: "missed", task_date: addDays(today, -1) })
+    .in("id", ids);
+  await logEvent("fell_behind", { missed: ids.length });
+  return { missed: ids.length };
+}
+
+/* ------------------------------------------------------------------ *
+ * AI #4 — quizzes
+ * ------------------------------------------------------------------ */
+
+export type QuizQuestion = {
+  question: string;
+  options: string[];
+  answerIndex: number;
+  explanation: string;
+};
+
+function fallbackQuiz(topicTitle: string): QuizQuestion[] {
+  return [
+    {
+      question: `Which statement best describes the core idea of "${topicTitle}"?`,
+      options: [
+        "It is the central concept covered in this unit",
+        "It is unrelated to this subject",
+        "It only applies outside the syllabus",
+        "It has no practical application",
+      ],
+      answerIndex: 0,
+      explanation: "Self-check question generated locally while AI was unavailable.",
+    },
+    {
+      question: `How confident are you explaining "${topicTitle}" without notes?`,
+      options: ["Fully confident", "Mostly confident", "Partly confident", "Not confident"],
+      answerIndex: 0,
+      explanation: "Self-rated confidence is used when AI questions cannot be generated.",
+    },
+    {
+      question: `Can you solve a standard exam problem on "${topicTitle}" in under 10 minutes?`,
+      options: ["Yes", "Usually", "Sometimes", "No"],
+      answerIndex: 0,
+      explanation: "Speed on standard problems is a good proxy for mastery.",
+    },
+  ];
+}
+
+export async function generateQuiz(topicId: string) {
+  const supabase = db();
+  const { data: topic } = await supabase
+    .from("topics")
+    .select("*, subjects(name)")
+    .eq("id", topicId)
+    .single();
+  if (!topic) throw new Error("Topic not found");
+
+  const subjectName = (topic as { subjects?: { name?: string } }).subjects?.name ?? "General";
+  const { value, degraded } = await aiJson<QuizQuestion[]>({
+    system:
+      "You write short diagnostic quizzes for college students. Produce exactly 5 multiple-choice questions that test real understanding of the topic " +
+      "(not trivia about the syllabus). Exactly 4 options each, exactly one correct. " +
+      'Return JSON: {"questions":[{"question":string,"options":[string,string,string,string],"answerIndex":0-3,"explanation":string}]}',
+    user: JSON.stringify({
+      subject: subjectName,
+      topic: topic.title,
+      unit: topic.unit,
+      difficulty: topic.difficulty,
+    }),
+    fallback: fallbackQuiz(topic.title),
+    timeoutMs: 25_000,
+    validate: (raw) => {
+      const list = (raw as { questions?: unknown }).questions;
+      if (!Array.isArray(list) || list.length === 0) throw new Error("bad quiz");
+      return list.slice(0, 5).map((q) => {
+        const item = q as Partial<QuizQuestion>;
+        const options = Array.isArray(item.options) ? item.options.map(String).slice(0, 4) : [];
+        if (options.length !== 4 || typeof item.question !== "string") throw new Error("bad item");
+        return {
+          question: item.question,
+          options,
+          answerIndex: Math.min(3, Math.max(0, Number(item.answerIndex) || 0)),
+          explanation: String(item.explanation ?? ""),
+        };
+      });
+    },
+  });
+
+  return {
+    topic: {
+      id: topic.id,
+      title: topic.title,
+      unit: topic.unit,
+      subjectName,
+      mastery: Math.round(Number(topic.mastery ?? 0) * 100),
+    },
+    questions: value,
+    degraded,
+  };
+}
+
+export async function submitQuiz(input: {
+  topicId: string;
+  correct: number;
+  total: number;
+}) {
+  const supabase = db();
+  const score = input.total > 0 ? input.correct / input.total : 0;
+
+  const { data: topic } = await supabase
+    .from("topics")
+    .select("mastery, title")
+    .eq("id", input.topicId)
+    .single();
+  const previous = Number(topic?.mastery ?? 0);
+  // Exponentially weighted mastery update — deterministic, no AI.
+  const updated = Number((previous * 0.6 + score * 0.4).toFixed(3));
+
+  await supabase.from("topics").update({ mastery: updated }).eq("id", input.topicId);
+  await supabase.from("quiz_attempts").insert({
+    user_id: DEMO_USER_ID,
+    topic_id: input.topicId,
+    score,
+    total_questions: input.total,
+    correct_answers: input.correct,
+  });
+  await logEvent("quiz_completed", {
+    topic_id: input.topicId,
+    topic: topic?.title,
+    score: Math.round(score * 100),
+    mastery_before: Math.round(previous * 100),
+    mastery_after: Math.round(updated * 100),
+  });
+
+  return {
+    score: Math.round(score * 100),
+    masteryBefore: Math.round(previous * 100),
+    masteryAfter: Math.round(updated * 100),
+  };
+}
