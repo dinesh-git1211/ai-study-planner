@@ -187,7 +187,7 @@ export function buildPlan(input: PlannerInput): PlannerResult {
           subjectColor: entry.topic.subjectColor,
           taskDate: addDays(startDate, d),
           durationMinutes: minutes,
-          priority: Number((entry.score - kind === "revision" ? 0.05 : 0).toFixed?.(4) ?? 0),
+          priority: Number((kind === "revision" ? Math.max(0, entry.score - 0.05) : entry.score).toFixed(4)),
           kind,
           factors: entry.factors,
         });
