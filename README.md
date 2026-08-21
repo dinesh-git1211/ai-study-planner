@@ -2,8 +2,6 @@
 
 **Your academic goal in. Your next best action out.**
 
-Built for the Prompt2Product Challenge 2026 (Parul University — Centre for Distance and Online Education).
-
 ## What it is
 
 Most study tools either summarize notes or answer questions. They don't manage the actual academic workload — deadlines, syllabus, missed days, weak topics — and they definitely don't fix a plan once it falls apart.
@@ -30,10 +28,6 @@ Goal → Plan → Action → Evidence → Adaptation
 - **Backend:** Supabase (Postgres, RLS, server functions)
 - **AI:** Gemini, used specifically for syllabus parsing, task-reason explanations, the Rescue Mode "what changed" narration, and quiz generation
 - **Priority ranking is deterministic**, not AI-decided — a rules-based formula (deadline pressure + syllabus weight + weak topics + backlog) ranks tasks, so the plan stays stable and predictable even if an AI call is slow or fails. AI is used for parsing and explaining, not for deciding order.
-
-## Status
-
-Competition prototype built in a 36-hour build window (22–23 August 2026). Not a production app — no real auth yet, single demo profile, scoped for a live judged demo rather than general release.
 
 ## Running locally
 
