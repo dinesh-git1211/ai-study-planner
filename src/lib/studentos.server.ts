@@ -176,7 +176,9 @@ export async function createGoal(input: {
 }
 
 export async function logEvent(type: string, payload: Record<string, unknown>) {
-  await db().from("plan_events").insert({ user_id: DEMO_USER_ID, type, payload });
+  await db()
+    .from("plan_events")
+    .insert({ user_id: DEMO_USER_ID, type, payload: payload as never });
 }
 
 /* ------------------------------------------------------------------ *
