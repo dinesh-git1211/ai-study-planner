@@ -17,6 +17,14 @@ import {
   type PlannerTopic,
 } from "./planner";
 
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
 export const DEMO_USER_ID = "11111111-1111-4111-8111-111111111111";
 
 export function db() {
@@ -588,13 +596,13 @@ export async function getDashboard() {
       summary: p.summary,
       confidence: p.confidence == null ? null : Math.round(Number(p.confidence) * 100),
       generatedAt: p.generated_at,
-      data: p.plan_data as Record<string, unknown> | null,
+      data: p.plan_data as Record<string, JsonValue> | null,
     })),
     events: (events ?? []).map((e) => ({
       id: e.id,
       type: e.type,
       createdAt: e.created_at,
-      payload: e.payload as Record<string, unknown> | null,
+      payload: e.payload as Record<string, JsonValue> | null,
     })),
     needsRescue: overdue.length >= 2 || missedCount >= 2,
   };

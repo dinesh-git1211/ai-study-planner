@@ -30,7 +30,7 @@ export const createGoalFn = createServerFn({ method: "POST" })
 export const generatePlanFn = createServerFn({ method: "POST" })
   .inputValidator((data: { goalId?: string; rescue?: boolean }) => data)
   .handler(async ({ data }) => {
-    return await generatePlan({ goalId: data.goalId, rescue: data.rescue === true });
+    return await generatePlan({ ...data, rescue: data.rescue === true });
   });
 
 export const updateTaskStatusFn = createServerFn({ method: "POST" })
