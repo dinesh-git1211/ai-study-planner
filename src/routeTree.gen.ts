@@ -12,7 +12,9 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
+import { Route as RescueRouteImport } from './routes/rescue'
 import { Route as PlanGeneratingRouteImport } from './routes/plan.generating'
+import { Route as QuizTopicIdRouteImport } from './routes/quiz.$topicId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -29,9 +31,19 @@ const OnboardingRoute = OnboardingRouteImport.update({
   path: '/onboarding',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RescueRoute = RescueRouteImport.update({
+  id: '/rescue',
+  path: '/rescue',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PlanGeneratingRoute = PlanGeneratingRouteImport.update({
   id: '/plan/generating',
   path: '/plan/generating',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const QuizTopicIdRoute = QuizTopicIdRouteImport.update({
+  id: '/quiz/$topicId',
+  path: '/quiz/$topicId',
   getParentRoute: () => rootRouteImport,
 } as any)
 
@@ -39,34 +51,61 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRoute
   '/onboarding': typeof OnboardingRoute
+  '/rescue': typeof RescueRoute
   '/plan/generating': typeof PlanGeneratingRoute
+  '/quiz/$topicId': typeof QuizTopicIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRoute
   '/onboarding': typeof OnboardingRoute
+  '/rescue': typeof RescueRoute
   '/plan/generating': typeof PlanGeneratingRoute
+  '/quiz/$topicId': typeof QuizTopicIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRoute
   '/onboarding': typeof OnboardingRoute
+  '/rescue': typeof RescueRoute
   '/plan/generating': typeof PlanGeneratingRoute
+  '/quiz/$topicId': typeof QuizTopicIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/dashboard' | '/onboarding' | '/plan/generating'
+  fullPaths:
+    | '/'
+    | '/dashboard'
+    | '/onboarding'
+    | '/rescue'
+    | '/plan/generating'
+    | '/quiz/$topicId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/dashboard' | '/onboarding' | '/plan/generating'
-  id: '__root__' | '/' | '/dashboard' | '/onboarding' | '/plan/generating'
+  to:
+    | '/'
+    | '/dashboard'
+    | '/onboarding'
+    | '/rescue'
+    | '/plan/generating'
+    | '/quiz/$topicId'
+  id:
+    | '__root__'
+    | '/'
+    | '/dashboard'
+    | '/onboarding'
+    | '/rescue'
+    | '/plan/generating'
+    | '/quiz/$topicId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DashboardRoute: typeof DashboardRoute
   OnboardingRoute: typeof OnboardingRoute
+  RescueRoute: typeof RescueRoute
   PlanGeneratingRoute: typeof PlanGeneratingRoute
+  QuizTopicIdRoute: typeof QuizTopicIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -92,11 +131,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OnboardingRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/rescue': {
+      id: '/rescue'
+      path: '/rescue'
+      fullPath: '/rescue'
+      preLoaderRoute: typeof RescueRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/plan/generating': {
       id: '/plan/generating'
       path: '/plan/generating'
       fullPath: '/plan/generating'
       preLoaderRoute: typeof PlanGeneratingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/quiz/$topicId': {
+      id: '/quiz/$topicId'
+      path: '/quiz/$topicId'
+      fullPath: '/quiz/$topicId'
+      preLoaderRoute: typeof QuizTopicIdRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
@@ -106,7 +159,9 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DashboardRoute: DashboardRoute,
   OnboardingRoute: OnboardingRoute,
+  RescueRoute: RescueRoute,
   PlanGeneratingRoute: PlanGeneratingRoute,
+  QuizTopicIdRoute: QuizTopicIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
