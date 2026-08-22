@@ -131,7 +131,7 @@ function Dashboard() {
       <div className="mt-8 flex flex-wrap gap-2">
         <Button
           variant="outline"
-          onClick={() => navigate({ to: "/plan/generating", search: { rescue: false } })}
+          onClick={() => navigate({ to: "/plan/generating", search: { goalId: data.goal.id, rescue: false } })}
         >
           <RefreshCw className="size-4" /> Regenerate plan
         </Button>

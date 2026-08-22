@@ -62,7 +62,7 @@ function Onboarding() {
         },
       }),
     onSuccess: (result) => {
-      navigate({ to: "/plan/generating", search: { goalId: result.goalId } });
+      navigate({ to: "/plan/generating", search: { goalId: result.goalId, rescue: false } });
     },
     onError: (error: Error) => toast.error(error.message || "Could not create the goal"),
   });
