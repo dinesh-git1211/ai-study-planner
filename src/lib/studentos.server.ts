@@ -334,23 +334,20 @@ export async function generatePlan(opts: {
   const version = (previousPlan?.version ?? 0) + 1;
 
   // "Before" snapshot: sessions the current plan still had outstanding.
-  const storedSessions = Array.isArray(
-    (previousPlan?.plan_data as { sessions?: unknown } | null)?.sessions,
-  )
-    ? ((previousPlan!.plan_data as unknown as { sessions: PlanSession[] }).sessions ?? [])
-    : null;
+  // Live rows are the source of truth; the stored plan_data snapshot is the fallback.
+  const liveBefore: PlanSession[] = tasks
+    .filter((t) => t.status !== "done")
+    .map((t) => ({
+      topicId: t.topic_id,
+      title: t.title,
+      taskDate: t.task_date,
+      durationMinutes: t.duration_minutes,
+      priority: Number(t.priority ?? 0),
+    }));
+  const storedSessions = (previousPlan?.plan_data as { sessions?: PlanSession[] } | null)?.sessions;
   const beforeSessions: PlanSession[] =
-    storedSessions && storedSessions.length > 0
-      ? storedSessions
-      : tasks
-          .filter((t) => t.status !== "done")
-          .map((t) => ({
-            topicId: t.topic_id,
-            title: t.title,
-            taskDate: t.task_date,
-            durationMinutes: t.duration_minutes,
-            priority: Number(t.priority ?? 0),
-          }));
+    liveBefore.length > 0 ? liveBefore : Array.isArray(storedSessions) ? storedSessions : [];
+
 
 
   const missedCount = tasks.filter(
