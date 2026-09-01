@@ -520,8 +520,65 @@ export async function generatePlan(opts: {
     degraded: reasonsDegraded || narrationDegraded,
     summary,
     changes,
+    diff: storedDiff,
   };
 }
+
+/* ------------------------------------------------------------------ *
+ * Plan diff (Rescue result view)
+ * ------------------------------------------------------------------ */
+
+export type PlanDiffView = {
+  planId: string;
+  version: number;
+  kind: string;
+  summary: string;
+  changes: string[];
+  confidence: number;
+  readinessBefore: number | null;
+  readinessAfter: number;
+  sessionCount: number;
+  daysRemaining: number;
+  generatedAt: string;
+  diff: PlanDiffResult | null;
+};
+
+export async function getPlanDiff(planId: string): Promise<PlanDiffView | null> {
+  const supabase = db();
+  const { data: plan } = await supabase
+    .from("plans")
+    .select("*")
+    .eq("user_id", DEMO_USER_ID)
+    .eq("id", planId)
+    .maybeSingle();
+  if (!plan) return null;
+
+  const meta = (plan.plan_data ?? {}) as {
+    kind?: string;
+    changes?: string[];
+    readiness?: number;
+    readinessBefore?: number | null;
+    daysRemaining?: number;
+    sessionCount?: number;
+    diff?: PlanDiffResult;
+  };
+
+  return {
+    planId: plan.id,
+    version: plan.version,
+    kind: meta.kind ?? "initial",
+    summary: plan.summary ?? "",
+    changes: Array.isArray(meta.changes) ? meta.changes : [],
+    confidence: Math.round(Number(plan.confidence ?? 0) * 100),
+    readinessBefore: meta.readinessBefore ?? null,
+    readinessAfter: meta.readiness ?? Math.round(Number(plan.confidence ?? 0) * 100),
+    sessionCount: meta.sessionCount ?? 0,
+    daysRemaining: meta.daysRemaining ?? 0,
+    generatedAt: plan.generated_at,
+    diff: meta.diff ?? null,
+  };
+}
+
 
 /* ------------------------------------------------------------------ *
  * Dashboard
