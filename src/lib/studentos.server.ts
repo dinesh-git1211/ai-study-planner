@@ -428,6 +428,29 @@ export async function generatePlan(opts: {
       .lt("task_date", today);
   }
 
+  const afterSessions: PlanSession[] = result.tasks.map((t) => ({
+    topicId: t.topicId,
+    title: t.title,
+    subjectName: t.subjectName,
+    taskDate: t.taskDate,
+    durationMinutes: t.durationMinutes,
+    priority: Number(t.priority),
+  }));
+  const diff = diffPlans(beforeSessions, afterSessions);
+  const droppedWithTopics: PlanSession[] = [
+    ...diff.dropped,
+    ...result.unscheduled
+      .filter((title) => !diff.dropped.some((d) => d.title === title))
+      .map((title) => ({
+        topicId: null,
+        title,
+        taskDate: "",
+        durationMinutes: 0,
+        priority: 0,
+      })),
+  ];
+  const storedDiff = { ...diff, dropped: droppedWithTopics };
+
   const { data: planRow, error: planError } = await supabase
     .from("plans")
     .insert({
@@ -440,6 +463,8 @@ export async function generatePlan(opts: {
         kind: opts.rescue ? "rescue" : "initial",
         changes,
         readiness: result.readiness,
+        readinessBefore:
+          previousPlan?.confidence != null ? Math.round(Number(previousPlan.confidence) * 100) : null,
         coverage: result.coverage,
         totalMinutes: result.totalMinutes,
         capacityMinutes: result.capacityMinutes,
@@ -448,10 +473,13 @@ export async function generatePlan(opts: {
         completedAtGeneration: doneCount,
         droppedTopics: result.unscheduled,
         sessionCount: result.tasks.length,
-      },
+        sessions: afterSessions,
+        diff: storedDiff,
+      } as unknown as never,
     })
     .select()
     .single();
+
   if (planError || !planRow) throw new Error(planError?.message ?? "plan insert failed");
 
   const taskRows = result.tasks.map((t, i) => ({
