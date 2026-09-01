@@ -259,3 +259,79 @@ export function fallbackReason(task: PlannedTask, daysRemaining: number): string
   if (bits.length === 0) bits.push("keeps syllabus coverage on track");
   return `${bits.join(", ")} — ${daysRemaining} day${daysRemaining === 1 ? "" : "s"} left.`;
 }
+
+/* ------------------------------------------------------------------ *
+ * Plan diffing (pure, deterministic — used by Rescue Mode)
+ * ------------------------------------------------------------------ */
+
+export type PlanSession = {
+  topicId: string | null;
+  title: string;
+  subjectName?: string | null;
+  taskDate: string;
+  durationMinutes: number;
+  priority: number;
+};
+
+export type MovedSession = PlanSession & {
+  fromDate: string;
+  toDate: string;
+  fromPriority: number;
+  toPriority: number;
+  dayShift: number;
+};
+
+export type PlanDiffResult = {
+  added: PlanSession[];
+  moved: MovedSession[];
+  dropped: PlanSession[];
+  unchanged: number;
+};
+
+function sessionKey(s: PlanSession): string {
+  return `${s.topicId ?? "none"}::${s.title.trim().toLowerCase()}`;
+}
+
+/** Compare two plan session sets. Matching is by topic id + title. */
+export function diffPlans(before: PlanSession[], after: PlanSession[]): PlanDiffResult {
+  const beforeMap = new Map<string, PlanSession[]>();
+  for (const s of before) {
+    const key = sessionKey(s);
+    const list = beforeMap.get(key);
+    if (list) list.push(s);
+    else beforeMap.set(key, [s]);
+  }
+
+  const added: PlanSession[] = [];
+  const moved: MovedSession[] = [];
+  let unchanged = 0;
+
+  for (const s of after) {
+    const key = sessionKey(s);
+    const list = beforeMap.get(key);
+    const prev = list?.shift();
+    if (list && list.length === 0) beforeMap.delete(key);
+    if (!prev) {
+      added.push(s);
+      continue;
+    }
+    const priorityShift = Math.abs(Number(s.priority) - Number(prev.priority));
+    if (prev.taskDate !== s.taskDate || priorityShift >= 0.05) {
+      moved.push({
+        ...s,
+        fromDate: prev.taskDate,
+        toDate: s.taskDate,
+        fromPriority: Number(prev.priority),
+        toPriority: Number(s.priority),
+        dayShift: daysBetween(prev.taskDate, s.taskDate),
+      });
+    } else {
+      unchanged += 1;
+    }
+  }
+
+  const dropped: PlanSession[] = [];
+  for (const list of beforeMap.values()) dropped.push(...list);
+
+  return { added, moved, dropped, unchanged };
+}
