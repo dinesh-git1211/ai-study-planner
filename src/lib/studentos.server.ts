@@ -333,6 +333,26 @@ export async function generatePlan(opts: {
   const previousPlan = previousPlans?.[0];
   const version = (previousPlan?.version ?? 0) + 1;
 
+  // "Before" snapshot: sessions the current plan still had outstanding.
+  const storedSessions = Array.isArray(
+    (previousPlan?.plan_data as { sessions?: unknown } | null)?.sessions,
+  )
+    ? ((previousPlan!.plan_data as unknown as { sessions: PlanSession[] }).sessions ?? [])
+    : null;
+  const beforeSessions: PlanSession[] =
+    storedSessions && storedSessions.length > 0
+      ? storedSessions
+      : tasks
+          .filter((t) => t.status !== "done")
+          .map((t) => ({
+            topicId: t.topic_id,
+            title: t.title,
+            taskDate: t.task_date,
+            durationMinutes: t.duration_minutes,
+            priority: Number(t.priority ?? 0),
+          }));
+
+
   const missedCount = tasks.filter(
     (t) => t.status === "missed" || (t.status === "pending" && t.task_date < today),
   ).length;
