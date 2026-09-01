@@ -5,6 +5,7 @@ import {
   generatePlan,
   generateQuiz,
   getDashboard,
+  getPlanDiff,
   simulateFallBehind,
   submitQuiz,
   updateTaskStatus,
@@ -53,4 +54,10 @@ export const submitQuizFn = createServerFn({ method: "POST" })
   .inputValidator((data: { topicId: string; correct: number; total: number }) => data)
   .handler(async ({ data }) => {
     return await submitQuiz(data);
+  });
+
+export const getPlanDiffFn = createServerFn({ method: "GET" })
+  .inputValidator((data: { planId: string }) => data)
+  .handler(async ({ data }) => {
+    return await getPlanDiff(data.planId);
   });

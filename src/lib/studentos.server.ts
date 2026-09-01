@@ -11,11 +11,15 @@ import {
   buildPlan,
   computeReadiness,
   daysBetween,
+  diffPlans,
   fallbackReason,
   todayISO,
+  type PlanDiffResult,
   type PlannedTask,
   type PlannerTopic,
+  type PlanSession,
 } from "./planner";
+
 
 export type JsonValue =
   | string
@@ -278,7 +282,9 @@ async function aiTaskReasons(
 export async function generatePlan(opts: {
   goalId?: string;
   rescue?: boolean;
-}): Promise<PlanGenerationResult & { summary: string; changes: string[] }> {
+}): Promise<
+  PlanGenerationResult & { summary: string; changes: string[]; diff: PlanDiffResult }
+> {
   const supabase = db();
   const ctx = await loadGoalContext(opts.goalId);
   if (!ctx) throw new Error("No active goal found");
@@ -332,6 +338,23 @@ export async function generatePlan(opts: {
     .order("version", { ascending: false });
   const previousPlan = previousPlans?.[0];
   const version = (previousPlan?.version ?? 0) + 1;
+
+  // "Before" snapshot: sessions the current plan still had outstanding.
+  // Live rows are the source of truth; the stored plan_data snapshot is the fallback.
+  const liveBefore: PlanSession[] = tasks
+    .filter((t) => t.status !== "done")
+    .map((t) => ({
+      topicId: t.topic_id,
+      title: t.title,
+      taskDate: t.task_date,
+      durationMinutes: t.duration_minutes,
+      priority: Number(t.priority ?? 0),
+    }));
+  const storedSessions = (previousPlan?.plan_data as { sessions?: PlanSession[] } | null)?.sessions;
+  const beforeSessions: PlanSession[] =
+    liveBefore.length > 0 ? liveBefore : Array.isArray(storedSessions) ? storedSessions : [];
+
+
 
   const missedCount = tasks.filter(
     (t) => t.status === "missed" || (t.status === "pending" && t.task_date < today),
@@ -411,6 +434,29 @@ export async function generatePlan(opts: {
       .lt("task_date", today);
   }
 
+  const afterSessions: PlanSession[] = result.tasks.map((t) => ({
+    topicId: t.topicId,
+    title: t.title,
+    subjectName: t.subjectName,
+    taskDate: t.taskDate,
+    durationMinutes: t.durationMinutes,
+    priority: Number(t.priority),
+  }));
+  const diff = diffPlans(beforeSessions, afterSessions);
+  const droppedWithTopics: PlanSession[] = [
+    ...diff.dropped,
+    ...result.unscheduled
+      .filter((title) => !diff.dropped.some((d) => d.title === title))
+      .map((title) => ({
+        topicId: null,
+        title,
+        taskDate: "",
+        durationMinutes: 0,
+        priority: 0,
+      })),
+  ];
+  const storedDiff = { ...diff, dropped: droppedWithTopics };
+
   const { data: planRow, error: planError } = await supabase
     .from("plans")
     .insert({
@@ -423,6 +469,8 @@ export async function generatePlan(opts: {
         kind: opts.rescue ? "rescue" : "initial",
         changes,
         readiness: result.readiness,
+        readinessBefore:
+          previousPlan?.confidence != null ? Math.round(Number(previousPlan.confidence) * 100) : null,
         coverage: result.coverage,
         totalMinutes: result.totalMinutes,
         capacityMinutes: result.capacityMinutes,
@@ -431,10 +479,13 @@ export async function generatePlan(opts: {
         completedAtGeneration: doneCount,
         droppedTopics: result.unscheduled,
         sessionCount: result.tasks.length,
-      },
+        sessions: afterSessions,
+        diff: storedDiff,
+      } as unknown as never,
     })
     .select()
     .single();
+
   if (planError || !planRow) throw new Error(planError?.message ?? "plan insert failed");
 
   const taskRows = result.tasks.map((t, i) => ({
@@ -471,8 +522,65 @@ export async function generatePlan(opts: {
     degraded: reasonsDegraded || narrationDegraded,
     summary,
     changes,
+    diff: storedDiff,
   };
 }
+
+/* ------------------------------------------------------------------ *
+ * Plan diff (Rescue result view)
+ * ------------------------------------------------------------------ */
+
+export type PlanDiffView = {
+  planId: string;
+  version: number;
+  kind: string;
+  summary: string;
+  changes: string[];
+  confidence: number;
+  readinessBefore: number | null;
+  readinessAfter: number;
+  sessionCount: number;
+  daysRemaining: number;
+  generatedAt: string;
+  diff: PlanDiffResult | null;
+};
+
+export async function getPlanDiff(planId: string): Promise<PlanDiffView | null> {
+  const supabase = db();
+  const { data: plan } = await supabase
+    .from("plans")
+    .select("*")
+    .eq("user_id", DEMO_USER_ID)
+    .eq("id", planId)
+    .maybeSingle();
+  if (!plan) return null;
+
+  const meta = (plan.plan_data ?? {}) as {
+    kind?: string;
+    changes?: string[];
+    readiness?: number;
+    readinessBefore?: number | null;
+    daysRemaining?: number;
+    sessionCount?: number;
+    diff?: PlanDiffResult;
+  };
+
+  return {
+    planId: plan.id,
+    version: plan.version,
+    kind: meta.kind ?? "initial",
+    summary: plan.summary ?? "",
+    changes: Array.isArray(meta.changes) ? meta.changes : [],
+    confidence: Math.round(Number(plan.confidence ?? 0) * 100),
+    readinessBefore: meta.readinessBefore ?? null,
+    readinessAfter: meta.readiness ?? Math.round(Number(plan.confidence ?? 0) * 100),
+    sessionCount: meta.sessionCount ?? 0,
+    daysRemaining: meta.daysRemaining ?? 0,
+    generatedAt: plan.generated_at,
+    diff: meta.diff ?? null,
+  };
+}
+
 
 /* ------------------------------------------------------------------ *
  * Dashboard
