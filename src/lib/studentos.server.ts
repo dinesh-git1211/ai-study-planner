@@ -282,7 +282,9 @@ async function aiTaskReasons(
 export async function generatePlan(opts: {
   goalId?: string;
   rescue?: boolean;
-}): Promise<PlanGenerationResult & { summary: string; changes: string[] }> {
+}): Promise<
+  PlanGenerationResult & { summary: string; changes: string[]; diff: PlanDiffResult }
+> {
   const supabase = db();
   const ctx = await loadGoalContext(opts.goalId);
   if (!ctx) throw new Error("No active goal found");
