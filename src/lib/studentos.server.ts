@@ -11,11 +11,15 @@ import {
   buildPlan,
   computeReadiness,
   daysBetween,
+  diffPlans,
   fallbackReason,
   todayISO,
+  type PlanDiffResult,
   type PlannedTask,
   type PlannerTopic,
+  type PlanSession,
 } from "./planner";
+
 
 export type JsonValue =
   | string
