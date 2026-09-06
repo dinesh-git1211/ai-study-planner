@@ -54,9 +54,13 @@ function Generating() {
     if (started.current) return;
     started.current = true;
     generate({ data: { ...(goalId ? { goalId } : {}), rescue } })
-      .then(async () => {
+      .then(async (result) => {
         await queryClient.invalidateQueries({ queryKey: ["dashboard"] });
-        navigate({ to: rescue ? "/rescue" : "/dashboard" });
+        if (rescue && result?.planId) {
+          navigate({ to: "/rescue/result", search: { planId: result.planId } });
+        } else {
+          navigate({ to: "/dashboard" });
+        }
       })
       .catch((error: Error) => {
         toast.error(error.message || "Plan generation failed");

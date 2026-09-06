@@ -16,6 +16,7 @@ import { Route as RescueRouteImport } from './routes/rescue'
 import { Route as PlanGeneratingRouteImport } from './routes/plan.generating'
 import { Route as QuizTopicIdRouteImport } from './routes/quiz.$topicId'
 import { Route as RescueIndexRouteImport } from './routes/rescue.index'
+import { Route as RescueResultRouteImport } from './routes/rescue.result'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -52,6 +53,11 @@ const RescueIndexRoute = RescueIndexRouteImport.update({
   path: '/',
   getParentRoute: () => RescueRoute,
 } as any)
+const RescueResultRoute = RescueResultRouteImport.update({
+  id: '/result',
+  path: '/result',
+  getParentRoute: () => RescueRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -60,6 +66,7 @@ export interface FileRoutesByFullPath {
   '/rescue': typeof RescueRouteWithChildren
   '/plan/generating': typeof PlanGeneratingRoute
   '/quiz/$topicId': typeof QuizTopicIdRoute
+  '/rescue/result': typeof RescueResultRoute
   '/rescue/': typeof RescueIndexRoute
 }
 export interface FileRoutesByTo {
@@ -68,6 +75,7 @@ export interface FileRoutesByTo {
   '/onboarding': typeof OnboardingRoute
   '/plan/generating': typeof PlanGeneratingRoute
   '/quiz/$topicId': typeof QuizTopicIdRoute
+  '/rescue/result': typeof RescueResultRoute
   '/rescue': typeof RescueIndexRoute
 }
 export interface FileRoutesById {
@@ -78,6 +86,7 @@ export interface FileRoutesById {
   '/rescue': typeof RescueRouteWithChildren
   '/plan/generating': typeof PlanGeneratingRoute
   '/quiz/$topicId': typeof QuizTopicIdRoute
+  '/rescue/result': typeof RescueResultRoute
   '/rescue/': typeof RescueIndexRoute
 }
 export interface FileRouteTypes {
@@ -89,6 +98,7 @@ export interface FileRouteTypes {
     | '/rescue'
     | '/plan/generating'
     | '/quiz/$topicId'
+    | '/rescue/result'
     | '/rescue/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -97,6 +107,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/plan/generating'
     | '/quiz/$topicId'
+    | '/rescue/result'
     | '/rescue'
   id:
     | '__root__'
@@ -106,6 +117,7 @@ export interface FileRouteTypes {
     | '/rescue'
     | '/plan/generating'
     | '/quiz/$topicId'
+    | '/rescue/result'
     | '/rescue/'
   fileRoutesById: FileRoutesById
 }
@@ -169,14 +181,23 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RescueIndexRouteImport
       parentRoute: typeof RescueRoute
     }
+    '/rescue/result': {
+      id: '/rescue/result'
+      path: '/result'
+      fullPath: '/rescue/result'
+      preLoaderRoute: typeof RescueResultRouteImport
+      parentRoute: typeof RescueRoute
+    }
   }
 }
 
 interface RescueRouteChildren {
+  RescueResultRoute: typeof RescueResultRoute
   RescueIndexRoute: typeof RescueIndexRoute
 }
 
 const RescueRouteChildren: RescueRouteChildren = {
+  RescueResultRoute: RescueResultRoute,
   RescueIndexRoute: RescueIndexRoute,
 }
 

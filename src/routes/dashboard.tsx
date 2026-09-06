@@ -239,11 +239,17 @@ function Dashboard() {
             <h3 className="text-sm font-semibold">Plan history</h3>
             <ul className="mt-3 space-y-2 text-sm">
               {data.plans.map((plan) => (
-                <li key={plan.id} className="flex items-start justify-between gap-4">
-                  <span className="text-muted-foreground">
-                    v{plan.version} · {plan.summary}
-                  </span>
-                  <span className="shrink-0 text-xs text-primary">{plan.confidence ?? 0}%</span>
+                <li key={plan.id}>
+                  <Link
+                    to="/rescue/result"
+                    search={{ planId: plan.id }}
+                    className="flex items-start justify-between gap-4 rounded-lg px-2 py-1.5 hover:bg-secondary"
+                  >
+                    <span className="text-muted-foreground">
+                      v{plan.version} · {plan.summary}
+                    </span>
+                    <span className="shrink-0 text-xs text-primary">{plan.confidence ?? 0}%</span>
+                  </Link>
                 </li>
               ))}
             </ul>
