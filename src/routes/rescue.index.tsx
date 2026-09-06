@@ -1,10 +1,14 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { AlertTriangle, LifeBuoy } from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
 
 import { AIBadge, AppShell } from "@/components/studentos/AppShell";
 import { StatTile, TaskCard } from "@/components/studentos/dashboard-parts";
 import { Button } from "@/components/ui/button";
+import { updateTaskStatusFn } from "@/lib/studentos.functions";
 import { dashboardQuery } from "@/lib/studentos.queries";
 
 export const Route = createFileRoute("/rescue/")({
