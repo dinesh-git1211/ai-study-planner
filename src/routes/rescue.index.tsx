@@ -36,6 +36,20 @@ export const Route = createFileRoute("/rescue/")({
 function RescuePage() {
   const { data } = useSuspenseQuery(dashboardQuery);
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const updateStatus = useServerFn(updateTaskStatusFn);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const statusMutation = useMutation({
+    mutationFn: (vars: { taskId: string; status: "done" | "missed" }) =>
+      updateStatus({ data: vars }),
+    onMutate: (vars) => setBusyId(vars.taskId),
+    onSettled: async () => {
+      setBusyId(null);
+      await queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
 
   if (!data) {
     return (
@@ -92,7 +106,12 @@ function RescuePage() {
           </div>
         ) : (
           data.overdue.map((task) => (
-            <TaskCard key={task.id} task={task} busy onStatus={() => {}} />
+            <TaskCard
+              key={task.id}
+              task={task}
+              busy={busyId === task.id}
+              onStatus={(status) => statusMutation.mutate({ taskId: task.id, status })}
+            />
           ))
         )}
       </div>
