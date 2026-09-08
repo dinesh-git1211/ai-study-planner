@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowLeft, ArrowRight, Loader2, Plus, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, GraduationCap, Loader2, Plus, Sparkles, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -40,6 +40,45 @@ function defaultDate() {
   return d.toISOString().slice(0, 10);
 }
 
+function demoDate() {
+  const d = new Date();
+  d.setDate(d.getDate() + 14);
+  return d.toISOString().slice(0, 10);
+}
+
+const DEMO_GOAL = {
+  title: "End-semester exams — Computer Science",
+  targetDate: demoDate(),
+  dailyMinutes: 120,
+  subjects: [
+    {
+      name: "Data Structures & Algorithms",
+      raw: `Unit 1: Arrays, strings and linked lists — traversal, insertion, deletion, two-pointer patterns.
+Unit 2: Stacks, queues and hash tables — applications, collision resolution, amortized analysis.
+Unit 3: Trees and binary search trees — traversals, AVL basics, heap operations.
+Unit 4: Graphs — BFS, DFS, Dijkstra shortest path, cycle detection.
+Unit 5: Dynamic programming — memoization, tabulation, classic problems.
+Unit 6: Sorting and searching — merge sort, quick sort, binary search variations.`,
+    },
+    {
+      name: "Operating Systems",
+      raw: `Unit 1: Process management — states, PCB, context switching, IPC.
+Unit 2: CPU scheduling — FCFS, SJF, RR, priority scheduling, multilevel queues.
+Unit 3: Memory management — paging, segmentation, virtual memory, page replacement algorithms.
+Unit 4: File systems — directory structures, disk scheduling, journaling.
+Unit 5: Deadlocks — conditions, prevention, avoidance, banker's algorithm.`,
+    },
+    {
+      name: "Database Management Systems",
+      raw: `Unit 1: Relational model and SQL — DDL, DML, joins, subqueries, views.
+Unit 2: ER diagrams and normalization — 1NF, 2NF, 3NF, BCNF.
+Unit 3: Transactions and concurrency control — ACID, serializability, locking, timestamps.
+Unit 4: Indexing and query optimization — B+ trees, hash indexes, query plans.
+Unit 5: Recovery — log-based recovery, checkpoints, ARIES overview.`,
+    },
+  ],
+};
+
 function Onboarding() {
   const navigate = useNavigate();
   const create = useServerFn(createGoalFn);
@@ -65,6 +104,14 @@ function Onboarding() {
       navigate({ to: "/plan/generating", search: { goalId: result.goalId, rescue: false } });
     },
     onError: (error: Error) => toast.error(error.message || "Could not create the goal"),
+  });
+
+  const demoMutation = useMutation({
+    mutationFn: () => create({ data: DEMO_GOAL }),
+    onSuccess: (result) => {
+      navigate({ to: "/plan/generating", search: { goalId: result.goalId, rescue: false } });
+    },
+    onError: (error: Error) => toast.error(error.message || "Could not load demo data"),
   });
 
   const canNext =
@@ -164,16 +211,33 @@ function Onboarding() {
         )}
       </div>
 
-      <div className="mt-6 flex items-center justify-between">
-        <Button variant="ghost" disabled={step === 0} onClick={() => setStep(0)}>
-          <ArrowLeft className="size-4" /> Back
-        </Button>
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" disabled={step === 0} onClick={() => setStep(0)}>
+            <ArrowLeft className="size-4" /> Back
+          </Button>
+          <Button
+            variant="outline"
+            disabled={mutation.isPending || demoMutation.isPending}
+            onClick={() => demoMutation.mutate()}
+          >
+            {demoMutation.isPending ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <GraduationCap className="size-4" />
+            )}
+            Load demo data
+          </Button>
+        </div>
         {step === 0 ? (
-          <Button disabled={!canNext} onClick={() => setStep(1)}>
+          <Button disabled={!canNext || demoMutation.isPending} onClick={() => setStep(1)}>
             Continue <ArrowRight className="size-4" />
           </Button>
         ) : (
-          <Button disabled={!canNext || mutation.isPending} onClick={() => mutation.mutate()}>
+          <Button
+            disabled={!canNext || mutation.isPending || demoMutation.isPending}
+            onClick={() => mutation.mutate()}
+          >
             {mutation.isPending ? (
               <Loader2 className="size-4 animate-spin" />
             ) : (
