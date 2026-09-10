@@ -91,9 +91,14 @@ function Dashboard() {
             Target {data.goal.targetDate} · {data.goal.dailyMinutes} min/day ·{" "}
             {data.stats.minutesToday} min queued today
           </p>
-          {latestPlan?.summary ? (
+          {latestPlan ? (
             <p className="mt-3 max-w-xl text-sm text-muted-foreground">
-              Plan v{latestPlan.version}: {latestPlan.summary}
+              Plan v{latestPlan.version}: {data.stats.total} session
+              {data.stats.total === 1 ? "" : "s"} across {data.goal.daysRemaining} day
+              {data.goal.daysRemaining === 1 ? "" : "s"}
+              {latestPlan.summary
+                ? ` — ${latestPlan.summary.replace(/^\d+\s+sessions?\s+across\s+\d+\s+days?,?\s*/i, "")}`
+                : ""}
             </p>
           ) : null}
         </div>
