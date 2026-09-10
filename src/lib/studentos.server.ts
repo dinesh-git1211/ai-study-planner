@@ -216,17 +216,36 @@ async function loadGoalContext(goalId?: string) {
   const { data: topics } = subjectIds.length
     ? await supabase.from("topics").select("*").in("subject_id", subjectIds)
     : { data: [] as Database["public"]["Tables"]["topics"]["Row"][] };
-  const { data: tasks } = await supabase
+
+  // Plans belonging to this goal (newest first) — used to scope tasks to this goal only.
+  const { data: goalPlans } = await supabase
+    .from("plans")
+    .select("id, version")
+    .eq("user_id", DEMO_USER_ID)
+    .eq("goal_id", goal.id)
+    .order("version", { ascending: false });
+  const planIds = new Set((goalPlans ?? []).map((p) => p.id));
+  const latestPlanId = goalPlans?.[0]?.id ?? null;
+
+  const topicIds = new Set((topics ?? []).map((t) => t.id));
+  const { data: allTasks } = await supabase
     .from("tasks")
     .select("*")
     .eq("user_id", DEMO_USER_ID)
     .order("task_date", { ascending: true });
 
+  // Only tasks that belong to this goal: linked to one of its plans, or (for
+  // legacy rows without a plan reference) to one of its topics.
+  const tasks = (allTasks ?? []).filter((t) =>
+    t.plan_id ? planIds.has(t.plan_id) : t.topic_id != null && topicIds.has(t.topic_id),
+  );
+
   return {
     goal,
     subjects: subjects ?? [],
     topics: topics ?? [],
-    tasks: tasks ?? [],
+    tasks,
+    latestPlanId,
   };
 }
 
