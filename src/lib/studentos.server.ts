@@ -609,7 +609,7 @@ export async function getDashboard() {
   const ctx = await loadGoalContext();
   if (!ctx) return null;
   const supabase = db();
-  const { goal, subjects, topics, tasks } = ctx;
+  const { goal, subjects, topics, tasks, latestPlanId } = ctx;
   const today = todayISO();
 
   const { data: plans } = await supabase
@@ -640,13 +640,19 @@ export async function getDashboard() {
       reason: t.reason,
       status: t.status,
       topicId: t.topic_id,
+      planId: t.plan_id,
       subjectName: subject?.name ?? "General",
       subjectColor: subject?.color ?? null,
       mastery: Number(topic?.mastery ?? 0),
     };
   };
 
-  const all = tasks.map(decorate);
+  const decorated = tasks.map(decorate);
+  // Only the current plan version's sessions drive the lists and counters.
+  const currentPlanTasks = latestPlanId
+    ? decorated.filter((t) => t.planId === latestPlanId)
+    : decorated;
+  const all = currentPlanTasks.length ? currentPlanTasks : decorated;
   const todayTasks = all
     .filter((t) => t.taskDate === today)
     .sort((a, b) => b.priority - a.priority);
@@ -669,7 +675,10 @@ export async function getDashboard() {
   );
 
   const doneCount = all.filter((t) => t.status === "done").length;
-  const missedCount = all.filter((t) => t.status === "missed").length + overdue.length;
+  const overdueIds = new Set(overdue.map((t) => t.id));
+  const missedCount = all.filter(
+    (t) => t.status === "missed" || overdueIds.has(t.id),
+  ).length;
 
   return {
     goal: {
