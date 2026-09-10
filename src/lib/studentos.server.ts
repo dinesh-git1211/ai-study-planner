@@ -216,17 +216,36 @@ async function loadGoalContext(goalId?: string) {
   const { data: topics } = subjectIds.length
     ? await supabase.from("topics").select("*").in("subject_id", subjectIds)
     : { data: [] as Database["public"]["Tables"]["topics"]["Row"][] };
-  const { data: tasks } = await supabase
+
+  // Plans belonging to this goal (newest first) — used to scope tasks to this goal only.
+  const { data: goalPlans } = await supabase
+    .from("plans")
+    .select("id, version")
+    .eq("user_id", DEMO_USER_ID)
+    .eq("goal_id", goal.id)
+    .order("version", { ascending: false });
+  const planIds = new Set((goalPlans ?? []).map((p) => p.id));
+  const latestPlanId = goalPlans?.[0]?.id ?? null;
+
+  const topicIds = new Set((topics ?? []).map((t) => t.id));
+  const { data: allTasks } = await supabase
     .from("tasks")
     .select("*")
     .eq("user_id", DEMO_USER_ID)
     .order("task_date", { ascending: true });
 
+  // Only tasks that belong to this goal: linked to one of its plans, or (for
+  // legacy rows without a plan reference) to one of its topics.
+  const tasks = (allTasks ?? []).filter((t) =>
+    t.plan_id ? planIds.has(t.plan_id) : t.topic_id != null && topicIds.has(t.topic_id),
+  );
+
   return {
     goal,
     subjects: subjects ?? [],
     topics: topics ?? [],
-    tasks: tasks ?? [],
+    tasks,
+    latestPlanId,
   };
 }
 
@@ -590,7 +609,7 @@ export async function getDashboard() {
   const ctx = await loadGoalContext();
   if (!ctx) return null;
   const supabase = db();
-  const { goal, subjects, topics, tasks } = ctx;
+  const { goal, subjects, topics, tasks, latestPlanId } = ctx;
   const today = todayISO();
 
   const { data: plans } = await supabase
@@ -621,13 +640,19 @@ export async function getDashboard() {
       reason: t.reason,
       status: t.status,
       topicId: t.topic_id,
+      planId: t.plan_id,
       subjectName: subject?.name ?? "General",
       subjectColor: subject?.color ?? null,
       mastery: Number(topic?.mastery ?? 0),
     };
   };
 
-  const all = tasks.map(decorate);
+  const decorated = tasks.map(decorate);
+  // Only the current plan version's sessions drive the lists and counters.
+  const currentPlanTasks = latestPlanId
+    ? decorated.filter((t) => t.planId === latestPlanId)
+    : decorated;
+  const all = currentPlanTasks.length ? currentPlanTasks : decorated;
   const todayTasks = all
     .filter((t) => t.taskDate === today)
     .sort((a, b) => b.priority - a.priority);
@@ -650,7 +675,10 @@ export async function getDashboard() {
   );
 
   const doneCount = all.filter((t) => t.status === "done").length;
-  const missedCount = all.filter((t) => t.status === "missed").length + overdue.length;
+  const overdueIds = new Set(overdue.map((t) => t.id));
+  const missedCount = all.filter(
+    (t) => t.status === "missed" || overdueIds.has(t.id),
+  ).length;
 
   return {
     goal: {
