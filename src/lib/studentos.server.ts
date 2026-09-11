@@ -825,6 +825,16 @@ export type DashboardData = NonNullable<Awaited<ReturnType<typeof getDashboard>>
  * Task state + demo helpers
  * ------------------------------------------------------------------ */
 
+/** Completing a study session nudges mastery upward (quizzes move it far more). */
+async function nudgeMastery(topicId: string, delta = 0.12) {
+  const supabase = db();
+  const { data: topic } = await supabase.from("topics").select("mastery").eq("id", topicId).single();
+  const before = Number(topic?.mastery ?? 0);
+  const after = Math.min(1, Number((before + delta).toFixed(3)));
+  await supabase.from("topics").update({ mastery: after }).eq("id", topicId);
+  return { before, after };
+}
+
 export async function updateTaskStatus(taskId: string, status: "done" | "missed" | "pending") {
   const supabase = db();
   const { data: task, error } = await supabase
@@ -836,18 +846,8 @@ export async function updateTaskStatus(taskId: string, status: "done" | "missed"
     .single();
   if (error || !task) throw new Error(error?.message ?? "Task update failed");
 
-  // Completing a study session nudges mastery upward (quizzes move it far more).
   if (status === "done" && task.topic_id) {
-    const { data: topic } = await supabase
-      .from("topics")
-      .select("mastery")
-      .eq("id", task.topic_id)
-      .single();
-    const current = Number(topic?.mastery ?? 0);
-    await supabase
-      .from("topics")
-      .update({ mastery: Math.min(1, Number((current + 0.12).toFixed(3))) })
-      .eq("id", task.topic_id);
+    await nudgeMastery(task.topic_id);
   }
 
   await logEvent(status === "done" ? "task_completed" : `task_${status}`, {
@@ -855,6 +855,210 @@ export async function updateTaskStatus(taskId: string, status: "done" | "missed"
     title: task.title,
   });
   return { id: task.id, status: task.status };
+}
+
+/* ------------------------------------------------------------------ *
+ * Study sessions (client-side timer; server records start / finish)
+ * ------------------------------------------------------------------ */
+
+async function loadTaskBundle(taskId: string) {
+  const supabase = db();
+  const { data: task } = await supabase
+    .from("tasks")
+    .select("*")
+    .eq("id", taskId)
+    .eq("user_id", DEMO_USER_ID)
+    .single();
+  if (!task) throw new Error("Task not found");
+
+  const { data: topic } = task.topic_id
+    ? await supabase.from("topics").select("*").eq("id", task.topic_id).single()
+    : { data: null };
+  const { data: subject } = topic?.subject_id
+    ? await supabase.from("subjects").select("*").eq("id", topic.subject_id).single()
+    : { data: null };
+  const { data: goal } = subject?.goal_id
+    ? await supabase.from("goals").select("*").eq("id", subject.goal_id).single()
+    : { data: null };
+
+  return { task, topic, subject, goal };
+}
+
+export async function getStudySession(taskId: string) {
+  const [{ task, topic, subject, goal }, lifecycle] = await Promise.all([
+    loadTaskBundle(taskId),
+    loadLifecycle(taskId),
+  ]);
+  const info = lifecycle.get(task.id);
+  const cleanTitle = task.title.replace(/^(study|revise):\s*/i, "");
+
+  return {
+    task: {
+      id: task.id,
+      title: task.title,
+      topicTitle: topic?.title ?? cleanTitle,
+      taskDate: task.task_date,
+      durationMinutes: task.duration_minutes,
+      priority: Number(task.priority),
+      priorityLabel: priorityLabel(Number(task.priority)),
+      reason: task.reason,
+      status: task.status,
+      stage: deriveStage(task.status, info),
+      topicId: task.topic_id,
+      kind: /^revise:/i.test(task.title) ? ("revision" as const) : ("study" as const),
+    },
+    topic: topic
+      ? {
+          id: topic.id,
+          title: topic.title,
+          unit: topic.unit,
+          difficulty: topic.difficulty,
+          mastery: Math.round(Number(topic.mastery ?? 0) * 100),
+        }
+      : null,
+    subject: subject ? { id: subject.id, name: subject.name, color: subject.color } : null,
+    goal: goal
+      ? {
+          id: goal.id,
+          title: goal.title,
+          targetDate: goal.target_date,
+          dailyMinutes: goal.daily_minutes,
+          daysRemaining: Math.max(0, daysBetween(todayISO(), goal.target_date)),
+        }
+      : null,
+    session: {
+      startedAt: info?.startedAt ?? null,
+      completedAt: info?.completedAt ?? null,
+      studiedMinutes: info?.studiedMinutes ?? null,
+    },
+  };
+}
+
+export type StudySessionData = Awaited<ReturnType<typeof getStudySession>>;
+
+/** Idempotent: records the start of a study session (no-op if one is already running). */
+export async function startStudySession(taskId: string) {
+  const [{ task }, lifecycle] = await Promise.all([loadTaskBundle(taskId), loadLifecycle(taskId)]);
+  const info = lifecycle.get(task.id);
+  const alreadyRunning = !!info?.startedAt && (!info.completedAt || info.completedAt < info.startedAt);
+  if (!alreadyRunning) {
+    await logEvent("study_session_started", {
+      task_id: task.id,
+      topic_id: task.topic_id,
+      title: task.title,
+      planned_minutes: task.duration_minutes,
+    });
+  }
+  return { taskId: task.id, stage: "in_progress" as TaskStage, startedAt: info?.startedAt ?? new Date().toISOString() };
+}
+
+/** Marks the task done, nudges mastery once, and records the finished session. */
+export async function completeStudySession(input: { taskId: string; studiedSeconds: number }) {
+  const supabase = db();
+  const { task, topic } = await loadTaskBundle(input.taskId);
+  const wasDone = task.status === "done";
+  const studiedMinutes = Math.max(1, Math.round(Math.max(0, input.studiedSeconds) / 60));
+  const finishedEarly = studiedMinutes < task.duration_minutes;
+
+  if (!wasDone) {
+    const { error } = await supabase
+      .from("tasks")
+      .update({ status: "done" })
+      .eq("id", task.id)
+      .eq("user_id", DEMO_USER_ID);
+    if (error) throw new Error(error.message);
+  }
+
+  let masteryBefore = Math.round(Number(topic?.mastery ?? 0) * 100);
+  let masteryAfter = masteryBefore;
+  if (!wasDone && task.topic_id) {
+    const nudge = await nudgeMastery(task.topic_id);
+    masteryBefore = Math.round(nudge.before * 100);
+    masteryAfter = Math.round(nudge.after * 100);
+  }
+
+  await logEvent("study_session_completed", {
+    task_id: task.id,
+    topic_id: task.topic_id,
+    title: task.title,
+    planned_minutes: task.duration_minutes,
+    studied_minutes: studiedMinutes,
+    finished_early: finishedEarly,
+  });
+
+  return {
+    taskId: task.id,
+    topicId: task.topic_id,
+    title: task.title,
+    topicTitle: topic?.title ?? task.title.replace(/^(study|revise):\s*/i, ""),
+    plannedMinutes: task.duration_minutes,
+    studiedMinutes,
+    finishedEarly,
+    masteryBefore,
+    masteryAfter,
+    stage: "studied" as TaskStage,
+  };
+}
+
+export type StudyCompletion = Awaited<ReturnType<typeof completeStudySession>>;
+
+function fallbackObjectives(input: {
+  topicTitle: string;
+  unit: string | null;
+  difficulty: number;
+  reason: string | null;
+}): string[] {
+  const items = [
+    `Explain the core idea of "${input.topicTitle}" in your own words, without notes.`,
+    input.unit
+      ? `Place it inside ${input.unit}: what comes before it and what builds on it.`
+      : `List the two or three definitions or formulas everything else depends on.`,
+    input.difficulty >= 3
+      ? "Work through two exam-style problems step by step, checking each step."
+      : "Solve one standard practice problem end to end.",
+    "Write a five-line summary you could revise from the night before the exam.",
+  ];
+  return items;
+}
+
+/** AI #5 — study objectives for a session (Gemini writes copy; deterministic fallback). */
+export async function getStudyObjectives(taskId: string) {
+  const { task, topic, subject } = await loadTaskBundle(taskId);
+  const topicTitle = topic?.title ?? task.title.replace(/^(study|revise):\s*/i, "");
+  const fallback = fallbackObjectives({
+    topicTitle,
+    unit: topic?.unit ?? null,
+    difficulty: topic?.difficulty ?? 2,
+    reason: task.reason,
+  });
+
+  const { value, degraded } = await aiJson<string[]>({
+    system:
+      "You coach college students through focused study sessions. Given a topic, write 3-4 concrete, checkable objectives " +
+      "for a single session of the given length (things the student should be able to DO by the end). No fluff, no emojis, max 110 chars each. " +
+      'Return JSON: {"objectives":[string, ...]}',
+    user: JSON.stringify({
+      subject: subject?.name ?? "General",
+      topic: topicTitle,
+      unit: topic?.unit ?? null,
+      difficulty: topic?.difficulty ?? 2,
+      masteryPercent: Math.round(Number(topic?.mastery ?? 0) * 100),
+      minutes: task.duration_minutes,
+      whyNow: task.reason,
+      revision: /^revise:/i.test(task.title),
+    }),
+    fallback,
+    timeoutMs: 8_000,
+    validate: (raw) => {
+      const list = (raw as { objectives?: unknown }).objectives;
+      if (!Array.isArray(list) || list.length === 0) throw new Error("bad objectives");
+      const out = list.map((x) => String(x).trim()).filter((x) => x.length > 3).slice(0, 4);
+      if (out.length === 0) throw new Error("bad objectives");
+      return out;
+    },
+  });
+
+  return { objectives: value, focus: task.reason, degraded };
 }
 
 /** Demo helper: pushes the student "behind schedule" so Rescue Mode has something to fix. */
