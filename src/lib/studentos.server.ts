@@ -977,6 +977,8 @@ export async function submitQuiz(input: {
   topicId: string;
   correct: number;
   total: number;
+  /** Task the quiz followed (set when launched from a study session). */
+  taskId?: string;
 }) {
   const supabase = db();
   const score = input.total > 0 ? input.correct / input.total : 0;
@@ -1000,15 +1002,58 @@ export async function submitQuiz(input: {
   });
   await logEvent("quiz_completed", {
     topic_id: input.topicId,
+    task_id: input.taskId ?? null,
     topic: topic?.title,
     score: Math.round(score * 100),
     mastery_before: Math.round(previous * 100),
     mastery_after: Math.round(updated * 100),
   });
 
+  // "What to study next": earliest pending session in the current plan on a different topic.
+  let nextUp: {
+    taskId: string;
+    title: string;
+    subjectName: string;
+    subjectColor: string | null;
+    taskDate: string;
+    durationMinutes: number;
+  } | null = null;
+  const ctx = await loadGoalContext();
+  if (ctx) {
+    const subjectById = new Map(ctx.subjects.map((s) => [s.id, s]));
+    const topicById = new Map(ctx.topics.map((t) => [t.id, t]));
+    const candidates = ctx.tasks
+      .filter(
+        (t) =>
+          t.status === "pending" &&
+          t.topic_id !== input.topicId &&
+          (!ctx.latestPlanId || t.plan_id === ctx.latestPlanId),
+      )
+      .sort((a, b) =>
+        a.task_date !== b.task_date
+          ? a.task_date.localeCompare(b.task_date)
+          : Number(b.priority) - Number(a.priority),
+      );
+    const next = candidates[0];
+    if (next) {
+      const nextTopic = next.topic_id ? topicById.get(next.topic_id) : undefined;
+      const subject = nextTopic?.subject_id ? subjectById.get(nextTopic.subject_id) : undefined;
+      nextUp = {
+        taskId: next.id,
+        title: next.title,
+        subjectName: subject?.name ?? "General",
+        subjectColor: subject?.color ?? null,
+        taskDate: next.task_date,
+        durationMinutes: next.duration_minutes,
+      };
+    }
+  }
+
   return {
     score: Math.round(score * 100),
     masteryBefore: Math.round(previous * 100),
     masteryAfter: Math.round(updated * 100),
+    topicTitle: topic?.title ?? null,
+    nextUp,
   };
 }
