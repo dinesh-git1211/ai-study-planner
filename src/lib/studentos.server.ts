@@ -602,6 +602,73 @@ export async function getPlanDiff(planId: string): Promise<PlanDiffView | null> 
 
 
 /* ------------------------------------------------------------------ *
+ * Task lifecycle (derived from plan_events — no schema change)
+ *
+ * DB status stays pending / done / missed. The richer study-loop stage is
+ * derived from study_session_* and quiz_completed events keyed by task_id.
+ * ------------------------------------------------------------------ */
+
+export type TaskStage = "pending" | "in_progress" | "studied" | "complete" | "missed";
+export type PriorityLabel = "high" | "medium" | "low";
+
+type LifecycleInfo = {
+  startedAt?: string;
+  completedAt?: string;
+  quizzedAt?: string;
+  studiedMinutes?: number;
+};
+
+const LIFECYCLE_EVENT_TYPES = ["study_session_started", "study_session_completed", "quiz_completed"];
+
+function foldLifecycle(
+  events: Array<{ type: string; created_at: string; payload: unknown }>,
+): Map<string, LifecycleInfo> {
+  const map = new Map<string, LifecycleInfo>();
+  for (const e of events) {
+    const payload = e.payload as { task_id?: string; studied_minutes?: number } | null;
+    const taskId = payload?.task_id;
+    if (!taskId) continue;
+    const info = map.get(taskId) ?? {};
+    if (e.type === "study_session_started") info.startedAt = e.created_at;
+    else if (e.type === "study_session_completed") {
+      info.completedAt = e.created_at;
+      info.studiedMinutes = Number(payload?.studied_minutes ?? 0);
+    } else if (e.type === "quiz_completed") info.quizzedAt = e.created_at;
+    map.set(taskId, info);
+  }
+  return map;
+}
+
+async function loadLifecycle(taskId?: string): Promise<Map<string, LifecycleInfo>> {
+  let query = db()
+    .from("plan_events")
+    .select("type, created_at, payload")
+    .eq("user_id", DEMO_USER_ID)
+    .in("type", LIFECYCLE_EVENT_TYPES)
+    .order("created_at", { ascending: true })
+    .limit(1000);
+  if (taskId) query = query.eq("payload->>task_id", taskId);
+  const { data } = await query;
+  return foldLifecycle(data ?? []);
+}
+
+export function deriveStage(status: string, info?: LifecycleInfo): TaskStage {
+  if (status === "missed") return "missed";
+  if (status === "pending") return info?.startedAt ? "in_progress" : "pending";
+  // done: a finished study session without a quiz afterwards is "studied".
+  if (info?.completedAt && !(info.quizzedAt && info.quizzedAt >= info.completedAt)) {
+    return "studied";
+  }
+  return "complete";
+}
+
+export function priorityLabel(priority: number): PriorityLabel {
+  if (priority >= 0.6) return "high";
+  if (priority >= 0.4) return "medium";
+  return "low";
+}
+
+/* ------------------------------------------------------------------ *
  * Dashboard
  * ------------------------------------------------------------------ */
 
@@ -612,18 +679,21 @@ export async function getDashboard() {
   const { goal, subjects, topics, tasks, latestPlanId } = ctx;
   const today = todayISO();
 
-  const { data: plans } = await supabase
-    .from("plans")
-    .select("*")
-    .eq("user_id", DEMO_USER_ID)
-    .eq("goal_id", goal.id)
-    .order("version", { ascending: false });
-  const { data: events } = await supabase
-    .from("plan_events")
-    .select("*")
-    .eq("user_id", DEMO_USER_ID)
-    .order("created_at", { ascending: false })
-    .limit(25);
+  const [{ data: plans }, { data: events }, lifecycle] = await Promise.all([
+    supabase
+      .from("plans")
+      .select("*")
+      .eq("user_id", DEMO_USER_ID)
+      .eq("goal_id", goal.id)
+      .order("version", { ascending: false }),
+    supabase
+      .from("plan_events")
+      .select("*")
+      .eq("user_id", DEMO_USER_ID)
+      .order("created_at", { ascending: false })
+      .limit(25),
+    loadLifecycle(),
+  ]);
 
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const topicById = new Map(topics.map((t) => [t.id, t]));
@@ -631,14 +701,19 @@ export async function getDashboard() {
   const decorate = (t: (typeof tasks)[number]) => {
     const topic = t.topic_id ? topicById.get(t.topic_id) : undefined;
     const subject = topic?.subject_id ? subjectById.get(topic.subject_id) : undefined;
+    const info = lifecycle.get(t.id);
     return {
       id: t.id,
       title: t.title,
+      topicTitle: topic?.title ?? null,
       taskDate: t.task_date,
       durationMinutes: t.duration_minutes,
       priority: Number(t.priority),
+      priorityLabel: priorityLabel(Number(t.priority)),
       reason: t.reason,
       status: t.status,
+      stage: deriveStage(t.status, info),
+      studiedMinutes: info?.studiedMinutes ?? null,
       topicId: t.topic_id,
       planId: t.plan_id,
       subjectName: subject?.name ?? "General",
@@ -750,6 +825,16 @@ export type DashboardData = NonNullable<Awaited<ReturnType<typeof getDashboard>>
  * Task state + demo helpers
  * ------------------------------------------------------------------ */
 
+/** Completing a study session nudges mastery upward (quizzes move it far more). */
+async function nudgeMastery(topicId: string, delta = 0.12) {
+  const supabase = db();
+  const { data: topic } = await supabase.from("topics").select("mastery").eq("id", topicId).single();
+  const before = Number(topic?.mastery ?? 0);
+  const after = Math.min(1, Number((before + delta).toFixed(3)));
+  await supabase.from("topics").update({ mastery: after }).eq("id", topicId);
+  return { before, after };
+}
+
 export async function updateTaskStatus(taskId: string, status: "done" | "missed" | "pending") {
   const supabase = db();
   const { data: task, error } = await supabase
@@ -761,18 +846,8 @@ export async function updateTaskStatus(taskId: string, status: "done" | "missed"
     .single();
   if (error || !task) throw new Error(error?.message ?? "Task update failed");
 
-  // Completing a study session nudges mastery upward (quizzes move it far more).
   if (status === "done" && task.topic_id) {
-    const { data: topic } = await supabase
-      .from("topics")
-      .select("mastery")
-      .eq("id", task.topic_id)
-      .single();
-    const current = Number(topic?.mastery ?? 0);
-    await supabase
-      .from("topics")
-      .update({ mastery: Math.min(1, Number((current + 0.12).toFixed(3))) })
-      .eq("id", task.topic_id);
+    await nudgeMastery(task.topic_id);
   }
 
   await logEvent(status === "done" ? "task_completed" : `task_${status}`, {
@@ -780,6 +855,210 @@ export async function updateTaskStatus(taskId: string, status: "done" | "missed"
     title: task.title,
   });
   return { id: task.id, status: task.status };
+}
+
+/* ------------------------------------------------------------------ *
+ * Study sessions (client-side timer; server records start / finish)
+ * ------------------------------------------------------------------ */
+
+async function loadTaskBundle(taskId: string) {
+  const supabase = db();
+  const { data: task } = await supabase
+    .from("tasks")
+    .select("*")
+    .eq("id", taskId)
+    .eq("user_id", DEMO_USER_ID)
+    .single();
+  if (!task) throw new Error("Task not found");
+
+  const { data: topic } = task.topic_id
+    ? await supabase.from("topics").select("*").eq("id", task.topic_id).single()
+    : { data: null };
+  const { data: subject } = topic?.subject_id
+    ? await supabase.from("subjects").select("*").eq("id", topic.subject_id).single()
+    : { data: null };
+  const { data: goal } = subject?.goal_id
+    ? await supabase.from("goals").select("*").eq("id", subject.goal_id).single()
+    : { data: null };
+
+  return { task, topic, subject, goal };
+}
+
+export async function getStudySession(taskId: string) {
+  const [{ task, topic, subject, goal }, lifecycle] = await Promise.all([
+    loadTaskBundle(taskId),
+    loadLifecycle(taskId),
+  ]);
+  const info = lifecycle.get(task.id);
+  const cleanTitle = task.title.replace(/^(study|revise):\s*/i, "");
+
+  return {
+    task: {
+      id: task.id,
+      title: task.title,
+      topicTitle: topic?.title ?? cleanTitle,
+      taskDate: task.task_date,
+      durationMinutes: task.duration_minutes,
+      priority: Number(task.priority),
+      priorityLabel: priorityLabel(Number(task.priority)),
+      reason: task.reason,
+      status: task.status,
+      stage: deriveStage(task.status, info),
+      topicId: task.topic_id,
+      kind: /^revise:/i.test(task.title) ? ("revision" as const) : ("study" as const),
+    },
+    topic: topic
+      ? {
+          id: topic.id,
+          title: topic.title,
+          unit: topic.unit,
+          difficulty: topic.difficulty,
+          mastery: Math.round(Number(topic.mastery ?? 0) * 100),
+        }
+      : null,
+    subject: subject ? { id: subject.id, name: subject.name, color: subject.color } : null,
+    goal: goal
+      ? {
+          id: goal.id,
+          title: goal.title,
+          targetDate: goal.target_date,
+          dailyMinutes: goal.daily_minutes,
+          daysRemaining: Math.max(0, daysBetween(todayISO(), goal.target_date)),
+        }
+      : null,
+    session: {
+      startedAt: info?.startedAt ?? null,
+      completedAt: info?.completedAt ?? null,
+      studiedMinutes: info?.studiedMinutes ?? null,
+    },
+  };
+}
+
+export type StudySessionData = Awaited<ReturnType<typeof getStudySession>>;
+
+/** Idempotent: records the start of a study session (no-op if one is already running). */
+export async function startStudySession(taskId: string) {
+  const [{ task }, lifecycle] = await Promise.all([loadTaskBundle(taskId), loadLifecycle(taskId)]);
+  const info = lifecycle.get(task.id);
+  const alreadyRunning = !!info?.startedAt && (!info.completedAt || info.completedAt < info.startedAt);
+  if (!alreadyRunning) {
+    await logEvent("study_session_started", {
+      task_id: task.id,
+      topic_id: task.topic_id,
+      title: task.title,
+      planned_minutes: task.duration_minutes,
+    });
+  }
+  return { taskId: task.id, stage: "in_progress" as TaskStage, startedAt: info?.startedAt ?? new Date().toISOString() };
+}
+
+/** Marks the task done, nudges mastery once, and records the finished session. */
+export async function completeStudySession(input: { taskId: string; studiedSeconds: number }) {
+  const supabase = db();
+  const { task, topic } = await loadTaskBundle(input.taskId);
+  const wasDone = task.status === "done";
+  const studiedMinutes = Math.max(1, Math.round(Math.max(0, input.studiedSeconds) / 60));
+  const finishedEarly = studiedMinutes < task.duration_minutes;
+
+  if (!wasDone) {
+    const { error } = await supabase
+      .from("tasks")
+      .update({ status: "done" })
+      .eq("id", task.id)
+      .eq("user_id", DEMO_USER_ID);
+    if (error) throw new Error(error.message);
+  }
+
+  let masteryBefore = Math.round(Number(topic?.mastery ?? 0) * 100);
+  let masteryAfter = masteryBefore;
+  if (!wasDone && task.topic_id) {
+    const nudge = await nudgeMastery(task.topic_id);
+    masteryBefore = Math.round(nudge.before * 100);
+    masteryAfter = Math.round(nudge.after * 100);
+  }
+
+  await logEvent("study_session_completed", {
+    task_id: task.id,
+    topic_id: task.topic_id,
+    title: task.title,
+    planned_minutes: task.duration_minutes,
+    studied_minutes: studiedMinutes,
+    finished_early: finishedEarly,
+  });
+
+  return {
+    taskId: task.id,
+    topicId: task.topic_id,
+    title: task.title,
+    topicTitle: topic?.title ?? task.title.replace(/^(study|revise):\s*/i, ""),
+    plannedMinutes: task.duration_minutes,
+    studiedMinutes,
+    finishedEarly,
+    masteryBefore,
+    masteryAfter,
+    stage: "studied" as TaskStage,
+  };
+}
+
+export type StudyCompletion = Awaited<ReturnType<typeof completeStudySession>>;
+
+function fallbackObjectives(input: {
+  topicTitle: string;
+  unit: string | null;
+  difficulty: number;
+  reason: string | null;
+}): string[] {
+  const items = [
+    `Explain the core idea of "${input.topicTitle}" in your own words, without notes.`,
+    input.unit
+      ? `Place it inside ${input.unit}: what comes before it and what builds on it.`
+      : `List the two or three definitions or formulas everything else depends on.`,
+    input.difficulty >= 3
+      ? "Work through two exam-style problems step by step, checking each step."
+      : "Solve one standard practice problem end to end.",
+    "Write a five-line summary you could revise from the night before the exam.",
+  ];
+  return items;
+}
+
+/** AI #5 — study objectives for a session (Gemini writes copy; deterministic fallback). */
+export async function getStudyObjectives(taskId: string) {
+  const { task, topic, subject } = await loadTaskBundle(taskId);
+  const topicTitle = topic?.title ?? task.title.replace(/^(study|revise):\s*/i, "");
+  const fallback = fallbackObjectives({
+    topicTitle,
+    unit: topic?.unit ?? null,
+    difficulty: topic?.difficulty ?? 2,
+    reason: task.reason,
+  });
+
+  const { value, degraded } = await aiJson<string[]>({
+    system:
+      "You coach college students through focused study sessions. Given a topic, write 3-4 concrete, checkable objectives " +
+      "for a single session of the given length (things the student should be able to DO by the end). No fluff, no emojis, max 110 chars each. " +
+      'Return JSON: {"objectives":[string, ...]}',
+    user: JSON.stringify({
+      subject: subject?.name ?? "General",
+      topic: topicTitle,
+      unit: topic?.unit ?? null,
+      difficulty: topic?.difficulty ?? 2,
+      masteryPercent: Math.round(Number(topic?.mastery ?? 0) * 100),
+      minutes: task.duration_minutes,
+      whyNow: task.reason,
+      revision: /^revise:/i.test(task.title),
+    }),
+    fallback,
+    timeoutMs: 8_000,
+    validate: (raw) => {
+      const list = (raw as { objectives?: unknown }).objectives;
+      if (!Array.isArray(list) || list.length === 0) throw new Error("bad objectives");
+      const out = list.map((x) => String(x).trim()).filter((x) => x.length > 3).slice(0, 4);
+      if (out.length === 0) throw new Error("bad objectives");
+      return out;
+    },
+  });
+
+  return { objectives: value, focus: task.reason, degraded };
 }
 
 /** Demo helper: pushes the student "behind schedule" so Rescue Mode has something to fix. */
@@ -902,6 +1181,8 @@ export async function submitQuiz(input: {
   topicId: string;
   correct: number;
   total: number;
+  /** Task the quiz followed (set when launched from a study session). */
+  taskId?: string;
 }) {
   const supabase = db();
   const score = input.total > 0 ? input.correct / input.total : 0;
@@ -925,15 +1206,58 @@ export async function submitQuiz(input: {
   });
   await logEvent("quiz_completed", {
     topic_id: input.topicId,
+    task_id: input.taskId ?? null,
     topic: topic?.title,
     score: Math.round(score * 100),
     mastery_before: Math.round(previous * 100),
     mastery_after: Math.round(updated * 100),
   });
 
+  // "What to study next": earliest pending session in the current plan on a different topic.
+  let nextUp: {
+    taskId: string;
+    title: string;
+    subjectName: string;
+    subjectColor: string | null;
+    taskDate: string;
+    durationMinutes: number;
+  } | null = null;
+  const ctx = await loadGoalContext();
+  if (ctx) {
+    const subjectById = new Map(ctx.subjects.map((s) => [s.id, s]));
+    const topicById = new Map(ctx.topics.map((t) => [t.id, t]));
+    const candidates = ctx.tasks
+      .filter(
+        (t) =>
+          t.status === "pending" &&
+          t.topic_id !== input.topicId &&
+          (!ctx.latestPlanId || t.plan_id === ctx.latestPlanId),
+      )
+      .sort((a, b) =>
+        a.task_date !== b.task_date
+          ? a.task_date.localeCompare(b.task_date)
+          : Number(b.priority) - Number(a.priority),
+      );
+    const next = candidates[0];
+    if (next) {
+      const nextTopic = next.topic_id ? topicById.get(next.topic_id) : undefined;
+      const subject = nextTopic?.subject_id ? subjectById.get(nextTopic.subject_id) : undefined;
+      nextUp = {
+        taskId: next.id,
+        title: next.title,
+        subjectName: subject?.name ?? "General",
+        subjectColor: subject?.color ?? null,
+        taskDate: next.task_date,
+        durationMinutes: next.duration_minutes,
+      };
+    }
+  }
+
   return {
     score: Math.round(score * 100),
     masteryBefore: Math.round(previous * 100),
     masteryAfter: Math.round(updated * 100),
+    topicTitle: topic?.title ?? null,
+    nextUp,
   };
 }

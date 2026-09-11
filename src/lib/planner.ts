@@ -91,11 +91,34 @@ function clamp01(n: number): number {
   return Math.max(0, Math.min(1, n));
 }
 
-/** Base minutes for a topic, driven by difficulty and how weak the student is. */
-export function sessionMinutes(topic: PlannerTopic): number {
-  const base = 25 + (topic.difficulty - 1) * 15; // 25 / 40 / 55
-  const weaknessBoost = topic.mastery < 0.4 ? 10 : 0;
-  return Math.min(60, base + weaknessBoost);
+/** Allowed study-session lengths, shortest to longest. */
+export const DURATION_TIERS = [25, 35, 45, 60] as const;
+
+/**
+ * Deterministic session length for a topic.
+ *
+ * Tier index starts from difficulty (1 → 25, 2 → 35, 3 → 45), goes up one tier
+ * for weak topics (mastery < 0.4) and one for high-priority topics (score ≥ 0.6),
+ * then is capped by the student's daily budget. When the whole syllabus does not
+ * fit in the remaining capacity, every session drops one tier so more topics fit.
+ */
+export function sessionMinutes(
+  topic: PlannerTopic,
+  opts: { score?: number; dailyMinutes?: number; squeeze?: boolean } = {},
+): number {
+  let tier = Math.max(0, Math.min(2, Math.round(topic.difficulty) - 1));
+  if (topic.mastery < 0.4) tier += 1;
+  if ((opts.score ?? 0) >= 0.6) tier += 1;
+  if (opts.squeeze) tier -= 1;
+  tier = Math.max(0, Math.min(DURATION_TIERS.length - 1, tier));
+
+  let minutes: number = DURATION_TIERS[tier]!;
+  const budget = opts.dailyMinutes ?? Infinity;
+  while (minutes > budget && tier > 0) {
+    tier -= 1;
+    minutes = DURATION_TIERS[tier]!;
+  }
+  return minutes;
 }
 
 export function scoreTopic(
@@ -197,8 +220,15 @@ export function buildPlan(input: PlannerInput): PlannerResult {
     return -1;
   };
 
+  // Squeeze durations one tier when the full-length syllabus would not fit.
+  const fullDemand = scored.reduce(
+    (s, e) => s + sessionMinutes(e.topic, { score: e.score, dailyMinutes }),
+    0,
+  );
+  const squeeze = fullDemand > daysRemaining * dailyMinutes;
+
   for (const entry of scored) {
-    const minutes = sessionMinutes(entry.topic);
+    const minutes = sessionMinutes(entry.topic, { score: entry.score, dailyMinutes, squeeze });
     const day = place(entry, minutes, "study", 0);
     if (day === -1) {
       unscheduled.push(entry.topic.title);
