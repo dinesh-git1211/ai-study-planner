@@ -602,6 +602,73 @@ export async function getPlanDiff(planId: string): Promise<PlanDiffView | null> 
 
 
 /* ------------------------------------------------------------------ *
+ * Task lifecycle (derived from plan_events — no schema change)
+ *
+ * DB status stays pending / done / missed. The richer study-loop stage is
+ * derived from study_session_* and quiz_completed events keyed by task_id.
+ * ------------------------------------------------------------------ */
+
+export type TaskStage = "pending" | "in_progress" | "studied" | "complete" | "missed";
+export type PriorityLabel = "high" | "medium" | "low";
+
+type LifecycleInfo = {
+  startedAt?: string;
+  completedAt?: string;
+  quizzedAt?: string;
+  studiedMinutes?: number;
+};
+
+const LIFECYCLE_EVENT_TYPES = ["study_session_started", "study_session_completed", "quiz_completed"];
+
+function foldLifecycle(
+  events: Array<{ type: string; created_at: string; payload: unknown }>,
+): Map<string, LifecycleInfo> {
+  const map = new Map<string, LifecycleInfo>();
+  for (const e of events) {
+    const payload = e.payload as { task_id?: string; studied_minutes?: number } | null;
+    const taskId = payload?.task_id;
+    if (!taskId) continue;
+    const info = map.get(taskId) ?? {};
+    if (e.type === "study_session_started") info.startedAt = e.created_at;
+    else if (e.type === "study_session_completed") {
+      info.completedAt = e.created_at;
+      info.studiedMinutes = Number(payload?.studied_minutes ?? 0);
+    } else if (e.type === "quiz_completed") info.quizzedAt = e.created_at;
+    map.set(taskId, info);
+  }
+  return map;
+}
+
+async function loadLifecycle(taskId?: string): Promise<Map<string, LifecycleInfo>> {
+  let query = db()
+    .from("plan_events")
+    .select("type, created_at, payload")
+    .eq("user_id", DEMO_USER_ID)
+    .in("type", LIFECYCLE_EVENT_TYPES)
+    .order("created_at", { ascending: true })
+    .limit(1000);
+  if (taskId) query = query.eq("payload->>task_id", taskId);
+  const { data } = await query;
+  return foldLifecycle(data ?? []);
+}
+
+export function deriveStage(status: string, info?: LifecycleInfo): TaskStage {
+  if (status === "missed") return "missed";
+  if (status === "pending") return info?.startedAt ? "in_progress" : "pending";
+  // done: a finished study session without a quiz afterwards is "studied".
+  if (info?.completedAt && !(info.quizzedAt && info.quizzedAt >= info.completedAt)) {
+    return "studied";
+  }
+  return "complete";
+}
+
+export function priorityLabel(priority: number): PriorityLabel {
+  if (priority >= 0.6) return "high";
+  if (priority >= 0.4) return "medium";
+  return "low";
+}
+
+/* ------------------------------------------------------------------ *
  * Dashboard
  * ------------------------------------------------------------------ */
 
@@ -612,18 +679,21 @@ export async function getDashboard() {
   const { goal, subjects, topics, tasks, latestPlanId } = ctx;
   const today = todayISO();
 
-  const { data: plans } = await supabase
-    .from("plans")
-    .select("*")
-    .eq("user_id", DEMO_USER_ID)
-    .eq("goal_id", goal.id)
-    .order("version", { ascending: false });
-  const { data: events } = await supabase
-    .from("plan_events")
-    .select("*")
-    .eq("user_id", DEMO_USER_ID)
-    .order("created_at", { ascending: false })
-    .limit(25);
+  const [{ data: plans }, { data: events }, lifecycle] = await Promise.all([
+    supabase
+      .from("plans")
+      .select("*")
+      .eq("user_id", DEMO_USER_ID)
+      .eq("goal_id", goal.id)
+      .order("version", { ascending: false }),
+    supabase
+      .from("plan_events")
+      .select("*")
+      .eq("user_id", DEMO_USER_ID)
+      .order("created_at", { ascending: false })
+      .limit(25),
+    loadLifecycle(),
+  ]);
 
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const topicById = new Map(topics.map((t) => [t.id, t]));
@@ -631,14 +701,19 @@ export async function getDashboard() {
   const decorate = (t: (typeof tasks)[number]) => {
     const topic = t.topic_id ? topicById.get(t.topic_id) : undefined;
     const subject = topic?.subject_id ? subjectById.get(topic.subject_id) : undefined;
+    const info = lifecycle.get(t.id);
     return {
       id: t.id,
       title: t.title,
+      topicTitle: topic?.title ?? null,
       taskDate: t.task_date,
       durationMinutes: t.duration_minutes,
       priority: Number(t.priority),
+      priorityLabel: priorityLabel(Number(t.priority)),
       reason: t.reason,
       status: t.status,
+      stage: deriveStage(t.status, info),
+      studiedMinutes: info?.studiedMinutes ?? null,
       topicId: t.topic_id,
       planId: t.plan_id,
       subjectName: subject?.name ?? "General",
