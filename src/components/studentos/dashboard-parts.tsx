@@ -1,9 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { CalendarClock, CheckCircle2, Sparkles, XCircle } from "lucide-react";
+import { CalendarClock, CheckCircle2, Flag, Play, Sparkles, XCircle } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { DashboardTask } from "@/lib/studentos.queries";
+import { STAGE_LABEL, type DashboardTask } from "@/lib/studentos.queries";
 
 export function ReadinessRing({ value }: { value: number }) {
   const radius = 54;
@@ -52,6 +52,20 @@ export function StatTile({ label, value, hint }: { label: string; value: string;
   );
 }
 
+function stageBadgeVariant(stage: DashboardTask["stage"]) {
+  switch (stage) {
+    case "complete":
+      return "default" as const;
+    case "missed":
+      return "destructive" as const;
+    case "in_progress":
+    case "studied":
+      return "secondary" as const;
+    default:
+      return "outline" as const;
+  }
+}
+
 export function TaskCard({
   task,
   busy,
@@ -61,10 +75,13 @@ export function TaskCard({
   busy: boolean;
   onStatus: (status: "done" | "missed") => void;
 }) {
+  const stage = task.stage;
+  const topicLine = task.topicTitle ?? task.title.replace(/^(study|revise):\s*/i, "");
+
   return (
     <div className="glass rounded-2xl p-4 transition-colors hover:border-primary/40">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span
               className="size-2.5 rounded-full"
@@ -74,16 +91,17 @@ export function TaskCard({
             <Badge variant="secondary" className="text-[10px]">
               {task.durationMinutes} min
             </Badge>
-            {task.status !== "pending" && (
-              <Badge
-                variant={task.status === "done" ? "default" : "destructive"}
-                className="text-[10px] capitalize"
-              >
-                {task.status}
+            <Badge variant="outline" className="gap-1 text-[10px] capitalize">
+              <Flag className="size-2.5" /> {task.priorityLabel}
+            </Badge>
+            {stage !== "pending" ? (
+              <Badge variant={stageBadgeVariant(stage)} className="text-[10px]">
+                {STAGE_LABEL[stage]}
               </Badge>
-            )}
+            ) : null}
           </div>
-          <h3 className="mt-2 truncate text-base font-medium">{task.title}</h3>
+          <h3 className="mt-2 truncate text-base font-medium">{topicLine}</h3>
+          <p className="text-xs text-muted-foreground">{task.title}</p>
           {task.reason ? (
             <p className="mt-1 flex items-start gap-1.5 text-sm text-muted-foreground">
               <Sparkles className="mt-0.5 size-3.5 shrink-0 text-accent" />
@@ -93,12 +111,30 @@ export function TaskCard({
           <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
             <CalendarClock className="size-3" />
             {task.taskDate} · mastery {Math.round(task.mastery * 100)}%
+            {task.studiedMinutes ? ` · studied ${task.studiedMinutes} min` : ""}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {task.topicId ? (
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {/* Primary CTA adapts to the stage */}
+          {stage === "studied" && task.topicId ? (
+            <Button asChild size="sm">
+              <Link to="/quiz/$topicId" params={{ topicId: task.topicId }} search={{ taskId: task.id }}>
+                Take quiz
+              </Link>
+            </Button>
+          ) : stage !== "complete" ? (
+            <Button asChild size="sm">
+              <Link to="/study/$taskId" params={{ taskId: task.id }}>
+                <Play className="size-4" />
+                {stage === "in_progress" ? "Resume study" : "Start study"}
+              </Link>
+            </Button>
+          ) : null}
+
+          {task.topicId && stage !== "studied" ? (
             <Button asChild variant="outline" size="sm">
-              <Link to="/quiz/$topicId" params={{ topicId: task.topicId }}>
+              <Link to="/quiz/$topicId" params={{ topicId: task.topicId }} search={{ taskId: task.id }}>
                 Quiz
               </Link>
             </Button>
@@ -106,13 +142,16 @@ export function TaskCard({
           <Button
             size="sm"
             variant="secondary"
-            disabled={busy || task.status === "missed"}
+            title="Mark missed"
+            disabled={busy || task.status === "missed" || task.status === "done"}
             onClick={() => onStatus("missed")}
           >
             <XCircle className="size-4" />
           </Button>
           <Button
             size="sm"
+            variant="outline"
+            title="Mark done without a session"
             disabled={busy || task.status === "done"}
             onClick={() => onStatus("done")}
           >
