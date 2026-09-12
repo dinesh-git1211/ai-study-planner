@@ -1,12 +1,16 @@
 import { createServerFn } from "@tanstack/react-start";
 
 import {
+  completeStudySession,
   createGoal,
   generatePlan,
   generateQuiz,
   getDashboard,
   getPlanDiff,
+  getStudyObjectives,
+  getStudySession,
   simulateFallBehind,
+  startStudySession,
   submitQuiz,
   updateTaskStatus,
 } from "./studentos.server";
@@ -51,7 +55,9 @@ export const generateQuizFn = createServerFn({ method: "POST" })
   });
 
 export const submitQuizFn = createServerFn({ method: "POST" })
-  .inputValidator((data: { topicId: string; correct: number; total: number }) => data)
+  .inputValidator(
+    (data: { topicId: string; correct: number; total: number; taskId?: string }) => data,
+  )
   .handler(async ({ data }) => {
     return await submitQuiz(data);
   });
@@ -60,4 +66,30 @@ export const getPlanDiffFn = createServerFn({ method: "GET" })
   .inputValidator((data: { planId: string }) => data)
   .handler(async ({ data }) => {
     return await getPlanDiff(data.planId);
+  });
+
+/* Study sessions */
+
+export const getStudySessionFn = createServerFn({ method: "GET" })
+  .inputValidator((data: { taskId: string }) => data)
+  .handler(async ({ data }) => {
+    return await getStudySession(data.taskId);
+  });
+
+export const getStudyObjectivesFn = createServerFn({ method: "GET" })
+  .inputValidator((data: { taskId: string }) => data)
+  .handler(async ({ data }) => {
+    return await getStudyObjectives(data.taskId);
+  });
+
+export const startStudySessionFn = createServerFn({ method: "POST" })
+  .inputValidator((data: { taskId: string }) => data)
+  .handler(async ({ data }) => {
+    return await startStudySession(data.taskId);
+  });
+
+export const completeStudySessionFn = createServerFn({ method: "POST" })
+  .inputValidator((data: { taskId: string; studiedSeconds: number }) => data)
+  .handler(async ({ data }) => {
+    return await completeStudySession(data);
   });
